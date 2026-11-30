@@ -163,7 +163,9 @@ BRAINS_CLOUD_CONFIG_FILE=secrets/cloud-services.json
 BRAINS_RESOURCE_PROFILE_FILE=secrets/cloud-resources.json
 BRAINS_AI_SEARCH_NAMESPACE=default
 BRAINS_AI_GATEWAY_ID=brains-notes
-BRAINS_RECONCILE_CRON='*/5 * * * *'
+# Optional schedule. Automatic mode defaults to every five minutes.
+# Manual mode schedules deletion-only work when explicitly set.
+BRAINS_RECONCILE_CRON=
 ```
 
 The root `.env` and `secrets/` are ignored. The helper loads each JSON input, assembles matching bindings and reassembles the full resource catalog through sub-5-KB Worker vars. On Actions use `BRAINS_CLOUD_CONFIG` and `BRAINS_RESOURCE_PROFILE` JSON variables instead of local filenames. Inline and file variants are mutually exclusive.
@@ -186,7 +188,7 @@ The example selects `semantic.publication: "manual"`: normal writes queue source
 
 The web upload menu exposes conversion and URL import when providers are mounted and the session can write. The **Usage & allowances** tab in administrator settings shows resource rules, consumption, retained reservations and evidence. Provider allowances, application budgets and informational platform limits remain distinct. The UI supports English and Simplified Chinese; the browser demo labels its usage as simulated and saves policy only in that browser.
 
-Policy edits are stored in D1 with a revision precondition. Saved settings override the deployment bootstrap profile and survive redeployment; conflicts return 412 instead of replacing another administrator's changes. Editing a budget does not clear usage. Accounted billing boundaries cannot be changed to recover an overlapping allowance; enter the next non-overlapping period when appropriate. Use actual provider UTC period bounds and review current pricing. The settings page does not automatically renew billing periods.
+Policy edits are stored in D1 with a revision precondition. Saved settings override the deployment bootstrap profile and survive redeployment; conflicts return 412 instead of replacing another administrator's changes. Editing a budget does not clear usage. Accounted billing boundaries cannot be changed to recover an overlapping allowance; enter the next non-overlapping period when appropriate. Use the provider’s UTC renewal day for automatic monthly rollover, or enter fixed period bounds and update them before they expire. Review current pricing.
 
 The settings flag `enforced` controls admission independently from measurement. With enforcement off, configured providers remain available and measurable usage continues to be recorded. A missing billing period leaves that period's usage unmeasured; it does not invent a calendar-month allowance. Authentication, capabilities, health and resource administration remain reachable when an application budget is exhausted, so an owner can log in and repair it. Other protected operations still honor admission. This recovery path does not bypass authentication, CSRF or the provider's own hard limits. Core-only deployments expose the default resource catalog with enforcement off until an owner configures and enables it.
 

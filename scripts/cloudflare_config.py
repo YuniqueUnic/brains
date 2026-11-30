@@ -95,7 +95,8 @@ def compose_services(config, env):
         publication = semantic.get("publication", "automatic")
         if publication not in ("automatic", "manual"):
             raise ValueError("semantic.publication must be automatic or manual")
-        config["triggers"] = {
-            "crons": [] if publication == "manual" else [env.get("BRAINS_RECONCILE_CRON", "*/5 * * * *")]
-        }
+        cron = env.get("BRAINS_RECONCILE_CRON") or (
+            "*/5 * * * *" if publication == "automatic" else None
+        )
+        config["triggers"] = {"crons": [cron] if cron else []}
     config["vars"]["BRAINS_CLOUD_CONFIG"] = json.dumps(services, separators=(",", ":"))

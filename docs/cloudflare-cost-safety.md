@@ -45,7 +45,7 @@ The Worker previously loaded resource settings from D1 and wrote a request charg
 
 ### Do not let failed requests dispatch background work
 
-The Worker previously inferred a mutation from most non-read methods and scheduled reconciliation regardless of response status. It now schedules only successful, explicitly listed content/maintenance mutations. Search, session/settings changes, unknown routes, denied requests and failed writes do not dispatch semantic work.
+The request commits source changes, queues semantic jobs and flushes foreground accounting once. A scheduled invocation processes at most one eligible semantic job and settles its own accounting. Explicit administrative refreshes process at most two jobs per request.
 
 Cron handles at most one leased semantic item per invocation. When semantic search is off, it returns before loading storage settings. Optional-service configuration and preview deployments still need review: a deployed cron continues to run without a browser being open.
 

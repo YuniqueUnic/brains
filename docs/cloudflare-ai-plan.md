@@ -38,7 +38,7 @@ Cloud conversion is advertised only when its provider is mounted. Image inferenc
 
 Each vault uses a dedicated upload-only AI Search instance. Item keys are `p1/<revision>.md`; pending publication state also identifies the vault, instance, model, dimensions and projection version. Upload acceptance means `queued`, not searchable. Reconciliation checks current HEAD again, observes processing status, removes obsolete revision items and retries eligible work.
 
-Reconciliation atomically claims one due item using its existing D1 timestamp as a lease. Request completion can schedule it after mutations, and a five-minute cron resumes interrupted work. `reindex` rebuilds lexical rows and republishes current semantic projections. The Worker advertises a smaller reindex page maximum to stay within the Free plan's per-invocation D1 call limit; `bsx` respects the advertised value.
+Reconciliation atomically claims one due item using its existing D1 timestamp as a lease. File mutations enqueue work. Automatic publication processes one job on each cron tick, every five minutes by default. `reindex` rebuilds lexical rows and republishes current semantic projections. The Worker advertises a smaller reindex page maximum to stay within the Free plan's per-invocation D1 call limit; `bsx` respects the advertised value.
 
 Changing or removing a file cannot make an old candidate visible: before returning a snippet, Brains loads its immutable revision and checks authorized scope, prefix, current live HEAD, revision equality, tags AND and lifecycle metadata. Failed or delayed provider cleanup can retain remote data temporarily, but that data is excluded from application responses. Removing a projection does not imply deletion of source history.
 
