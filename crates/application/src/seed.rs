@@ -85,9 +85,9 @@ pub fn template_version(path: &str, desired: &str, sha256: &str) -> TemplateVers
     }
 }
 
-/// SHA-256 of exact template bytes in published release tags. When changing a
-/// shipped note, add the previous digest under its own vault path. A digest
-/// from a different file never authorizes replacement.
+/// SHA-256 of exact template bytes in published tags, keyed by vault path.
+/// Release checklist: append the previous digest under its path when a shipped template changes.
+/// A digest from another file never authorizes replacement.
 fn previously_shipped(path: &str, sha256: &str) -> bool {
     let hashes: &[&str] = match path {
         "README.md" => &[

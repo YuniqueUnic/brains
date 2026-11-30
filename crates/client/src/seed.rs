@@ -6,22 +6,31 @@ use sha2::{Digest, Sha256};
 use crate::{ClientError, ClientResult, Library, Precondition};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SeedPolicy {
+    CreateMissing,
+    RefreshShipped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SeedOutcome {
     Created,
     Refreshed,
-    Edited,
+    KeptEdited,
     Present,
 }
 
 pub fn seed(
     library: &dyn Library,
     mode: SeedMode,
-    refresh: bool,
+    policy: SeedPolicy,
     mut report: impl FnMut(&str, SeedOutcome),
 ) -> ClientResult<()> {
     for &(path, body) in mode.notes() {
         let (precondition, outcome) = match library.get_meta(path) {
-            Ok(entry) if refresh && entry.state == "live" => {
+            Ok(entry)
+                if policy == SeedPolicy::RefreshShipped
+                    && entry.state == brains_domain::HeadState::Live.as_str() =>
+            {
                 // Older endpoints may omit the digest. Pin the fallback read to
                 // the same revision as the write, including across concurrent edits.
                 let digest = match entry.sha256 {
@@ -36,7 +45,7 @@ pub fn seed(
                         continue;
                     }
                     TemplateVersion::Edited => {
-                        report(path, SeedOutcome::Edited);
+                        report(path, SeedOutcome::KeptEdited);
                         continue;
                     }
                     TemplateVersion::PreviouslyShipped => (

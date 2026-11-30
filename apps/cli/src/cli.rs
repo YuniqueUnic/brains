@@ -657,7 +657,15 @@ pub(crate) fn run() -> i32 {
             prefix,
             if_revision,
         } => commands::system::index_scope(client, &prefix, if_revision.as_deref()),
-        Command::Seed { refresh } => commands::system::seed_template(client, &connection, refresh),
+        Command::Seed { refresh } => {
+            use brains_client::seed::SeedPolicy;
+            let policy = if refresh {
+                SeedPolicy::RefreshShipped
+            } else {
+                SeedPolicy::CreateMissing
+            };
+            commands::system::seed_template(client, &connection, policy)
+        }
         Command::Export {
             output,
             format,

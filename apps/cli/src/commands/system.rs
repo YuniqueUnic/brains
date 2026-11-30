@@ -237,7 +237,7 @@ pub(crate) fn index_scope(
 pub(crate) fn seed_template(
     client: &dyn Library,
     profile: &Profile,
-    refresh: bool,
+    policy: brains_client::seed::SeedPolicy,
 ) -> ClientResult<i32> {
     use brains_application::seed::SeedMode;
     use brains_client::seed::SeedOutcome;
@@ -247,7 +247,7 @@ pub(crate) fn seed_template(
         Profile::Remote { .. } => SeedMode::Server,
     };
     let (mut written, mut refreshed, mut skipped) = (0, 0, 0);
-    brains_client::seed::seed(client, mode, refresh, |path, outcome| match outcome {
+    brains_client::seed::seed(client, mode, policy, |path, outcome| match outcome {
         SeedOutcome::Created => {
             written += 1;
             println!("seeded {path}");
@@ -256,9 +256,9 @@ pub(crate) fn seed_template(
             refreshed += 1;
             println!("refreshed {path}");
         }
-        SeedOutcome::Edited => {
+        SeedOutcome::KeptEdited => {
             skipped += 1;
-            println!("skipped edited {path}");
+            println!("kept (edited by you) {path}");
         }
         SeedOutcome::Present => skipped += 1,
     })?;

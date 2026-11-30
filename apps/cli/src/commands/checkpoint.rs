@@ -26,7 +26,7 @@ pub(crate) fn show(client: &dyn Library, scope: &str) -> ClientResult<i32> {
     else {
         return Ok(0);
     };
-    if meta.state == "trashed" {
+    if meta.state == brains_domain::HeadState::Trashed.as_str() {
         return Err(brains_domain::DomainError::Trashed {
             path: meta.path,
             revision: meta.revision,

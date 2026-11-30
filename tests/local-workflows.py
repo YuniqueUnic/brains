@@ -43,6 +43,10 @@ class LocalWorkflows(unittest.TestCase):
             for profile, count in [("local", 5), ("server", 6)]:
                 with self.subTest(profile=profile):
                     self.assertIn(b"0 seeded", cli(profile, "seed"))
+                    current = {row["path"]: row["revision"] for row in self.rows(profile, "ls", "--json")}
+                    self.assertEqual(cli(profile, "seed", "--refresh").decode().splitlines(),
+                                     [f"done: 0 seeded, 0 refreshed, {count} already present."])
+                    self.assertEqual({row["path"]: row["revision"] for row in self.rows(profile, "ls", "--json")}, current)
                     self.assertEqual(json.loads(cli(profile, "check", "--json")),
                                      {"checked": count, "skipped": 0, "findings": []})
                     readme = cli(profile, "cat", "README.md")
@@ -112,8 +116,8 @@ class LocalWorkflows(unittest.TestCase):
                     self.assertEqual({p: after_seed[p] for p in baseline}, baseline)
                     output = cli(profile, "seed", "--refresh")
                     self.assertIn(b"refreshed README.md", output)
-                    self.assertIn(f"skipped edited {edited}".encode(), output)
-                    self.assertIn(f"skipped edited {wrong_path}".encode(), output)
+                    self.assertIn(f"kept (edited by you) {edited}".encode(), output)
+                    self.assertIn(f"kept (edited by you) {wrong_path}".encode(), output)
                     after = heads()
                     self.assertNotEqual(after["README.md"], baseline["README.md"])
                     self.assertEqual(cli(profile, "show", "README.md", "--revision", baseline["README.md"]), old)
