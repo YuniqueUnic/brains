@@ -117,6 +117,7 @@ pub fn import_url(
                 "{requested} disallows crawling in robots.txt (--ignore-robots overrides)"
             ),
             current_revision: None,
+            retry_after: None,
         });
     }
     // Manual redirect loop: every hop is re-checked against the policy, and
@@ -135,6 +136,7 @@ pub fn import_url(
                     code: Some("TOO_MANY_REDIRECTS".into()),
                     message: format!("more than {MAX_REDIRECTS} redirects"),
                     current_revision: None,
+                    retry_after: None,
                 });
             }
             let location = next
@@ -146,6 +148,7 @@ pub fn import_url(
                     code: Some("BAD_REDIRECT".into()),
                     message: "redirect without Location".into(),
                     current_revision: None,
+                    retry_after: None,
                 })?;
             current = resolve_redirect(&current, location)?;
             continue;
@@ -160,6 +163,7 @@ pub fn import_url(
             code: Some("FETCH_FAILED".into()),
             message: format!("fetch {final_url}: HTTP {status}"),
             current_revision: None,
+            retry_after: None,
         });
     }
     let content_type = response
@@ -185,6 +189,7 @@ pub fn import_url(
                     "{final_url} serves `{content_type}`, which is not a page or a convertible document"
                 ),
                 current_revision: None,
+                retry_after: None,
             });
         }
         return store_document(client, input.path, &bytes, &content_type, &final_url);
@@ -219,6 +224,7 @@ fn parse_and_check_url(raw: &str, policy: &NetworkPolicy) -> ClientResult<String
         code: Some("INVALID_ARGUMENT".into()),
         message: format!("invalid URL `{raw}`: {error}"),
         current_revision: None,
+        retry_after: None,
     })?;
     let scheme = url.scheme().to_lowercase();
     if !policy.allowed_schemes.contains(&scheme) {
@@ -230,6 +236,7 @@ fn parse_and_check_url(raw: &str, policy: &NetworkPolicy) -> ClientResult<String
                 policy.allowed_schemes.join(", ")
             ),
             current_revision: None,
+            retry_after: None,
         });
     }
     url.host_str()
@@ -239,6 +246,7 @@ fn parse_and_check_url(raw: &str, policy: &NetworkPolicy) -> ClientResult<String
             code: Some("INVALID_ARGUMENT".into()),
             message: format!("URL `{raw}` has no host"),
             current_revision: None,
+            retry_after: None,
         })?;
     Ok(url.to_string())
 }
@@ -278,6 +286,7 @@ fn check_url_host(
                     "{host} resolves to a cloud metadata endpoint ({address}); never fetchable"
                 ),
                 current_revision: None,
+                retry_after: None,
             });
         }
         if is_private_target(&address) && !policy.allow_hosts.contains(&host) {
@@ -288,6 +297,7 @@ fn check_url_host(
                     "{host} resolves to a private, loopback or link-local address ({address}); allowlist the host explicitly to fetch it"
                 ),
                 current_revision: None,
+                retry_after: None,
             });
         }
         pins.push((host.clone(), socket));
@@ -332,6 +342,7 @@ fn resolve_redirect(base: &str, location: &str) -> ClientResult<String> {
         code: Some("BAD_REDIRECT".into()),
         message: format!("unresolvable redirect target `{location}`: {e}"),
         current_revision: None,
+        retry_after: None,
     })?;
     Ok(next.to_string())
 }
@@ -364,6 +375,7 @@ fn bounded_body(
             code: Some("TOO_LARGE".into()),
             message: format!("response of {length} bytes exceeds the {max_bytes} byte limit"),
             current_revision: None,
+            retry_after: None,
         });
     }
     let mut body = Vec::new();
@@ -381,6 +393,7 @@ fn bounded_body(
                 code: Some("TOO_LARGE".into()),
                 message: format!("response exceeds the {max_bytes} byte limit"),
                 current_revision: None,
+                retry_after: None,
             });
         }
         body.extend_from_slice(&chunk[..read]);
@@ -465,6 +478,7 @@ fn page_ladder(
                 code: Some("CAPABILITY_UNSUPPORTED".into()),
                 message: "rendering: unavailable — the external `moli` tool is not on PATH".into(),
                 current_revision: None,
+                retry_after: None,
             });
         }
     }
@@ -477,6 +491,7 @@ fn decode_utf8(bytes: &[u8]) -> ClientResult<String> {
         code: Some("INVALID_FORMAT".into()),
         message: "page is not valid UTF-8".into(),
         current_revision: None,
+        retry_after: None,
     })
 }
 
@@ -488,6 +503,7 @@ fn html_to_markdown(html: &str) -> ClientResult<(String, Option<String>)> {
             code: Some("INVALID_FORMAT".into()),
             message: format!("unreadable page: {e}"),
             current_revision: None,
+            retry_after: None,
         })?
         .parse()
         .map_err(|e| ClientError {
@@ -495,6 +511,7 @@ fn html_to_markdown(html: &str) -> ClientResult<(String, Option<String>)> {
             code: Some("INVALID_FORMAT".into()),
             message: format!("readability extraction failed: {e}"),
             current_revision: None,
+            retry_after: None,
         })?;
     let title = (!extraction.title.is_empty()).then_some(extraction.title);
     let markdown = htmd::convert(&extraction.content).map_err(|e| ClientError {
@@ -502,6 +519,7 @@ fn html_to_markdown(html: &str) -> ClientResult<(String, Option<String>)> {
         code: Some("INVALID_FORMAT".into()),
         message: format!("html-to-markdown conversion failed: {e}"),
         current_revision: None,
+        retry_after: None,
     })?;
     Ok((markdown, title))
 }
@@ -527,6 +545,7 @@ fn render_with_moli(url: &str) -> ClientResult<Option<String>> {
                     .collect::<String>()
             ),
             current_revision: None,
+            retry_after: None,
         }),
         // Not installed (or not executable): the step reports unavailable and
         // the ladder stays on steps 1, 2 and 4.
@@ -641,6 +660,7 @@ fn put_precondition(client: &dyn Library, path: &str) -> ClientResult<Preconditi
             code: Some("TRASHED".into()),
             message: format!("{path} is trashed; restore it before re-importing"),
             current_revision: None,
+            retry_after: None,
         }),
         Err(error) => Err(error),
     }

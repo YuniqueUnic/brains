@@ -204,6 +204,7 @@ pub(crate) fn check_portability(paths: &[String]) -> ClientResult<()> {
                 code: Some("INVALID_FORMAT".into()),
                 message: format!("path `{path}` is not portable: {reason}"),
                 current_revision: None,
+                retry_after: None,
             })?;
             let original = parts[..=index].join("/");
             let folded = unicase::UniCase::new(&original).to_folded_case();
@@ -238,6 +239,7 @@ fn collide(a: &str, b: &str) -> ClientError {
         code: Some("INVALID_FORMAT".into()),
         message: format!("path collision on export: `{a}` vs `{b}`"),
         current_revision: None,
+        retry_after: None,
     }
 }
 

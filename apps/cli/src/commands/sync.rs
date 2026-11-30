@@ -31,7 +31,7 @@ pub(crate) fn run(
         Ok(code) => code,
         Err(error) => {
             eprintln!("bsx: {error}");
-            if error.code.as_deref() == Some("RETRY_EXHAUSTED") {
+            if error.is_exhausted() {
                 eprintln!(
                     "Rerun the same sync command when the endpoint is available. Previously checkpointed paths keep their progress."
                 );
@@ -302,6 +302,7 @@ fn invalid(message: &str) -> ClientError {
         code: Some("INVALID_ARGUMENT".into()),
         message: message.to_owned(),
         current_revision: None,
+        retry_after: None,
     }
 }
 

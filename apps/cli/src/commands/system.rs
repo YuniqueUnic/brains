@@ -112,6 +112,7 @@ pub(crate) fn profile_command(config: &mut Config, command: ProfileCommand) -> C
                     code: Some("INVALID_ARGUMENT".into()),
                     message: format!("no profile `{name}`"),
                     current_revision: None,
+                    retry_after: None,
                 });
             }
             if let Some(source) = verify_with {
@@ -136,6 +137,7 @@ pub(crate) fn login(
             code: Some("INVALID_ARGUMENT".into()),
             message: "pass --stdin-token; the CLI never reads tokens from argv history".into(),
             current_revision: None,
+            retry_after: None,
         });
     }
     let mut token = String::new();
@@ -290,6 +292,7 @@ pub(crate) fn import(
                     message: "archive restore never overwrites different history; omit --overwrite"
                         .into(),
                     current_revision: None,
+                    retry_after: None,
                 });
             }
             println!(

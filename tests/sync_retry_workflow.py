@@ -4,9 +4,12 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 import subprocess
 import threading
-from urllib.parse import parse_qs, urlsplit
+import time
+from email.utils import formatdate
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from cli_support import native_server
 
@@ -59,7 +62,14 @@ def fault_endpoint(server):
                 and self.command in ("PUT", "DELETE")
             )
             mode = fault["mode"]
+            if (
+                listing.get("prefix") == fault["path"]
+                and listing.get("source") == "store"
+                and fault["count"] > 0
+            ):
+                fault["proofs"] += 1
             if targeted:
+                fault["times"].append(time.monotonic())
                 fault["count"] += 1
                 fault["ids"].append(self.headers.get("X-Operation-ID"))
             if targeted and (
@@ -67,8 +77,37 @@ def fault_endpoint(server):
             ):
                 self.reply(500, b"error code: 1102")
                 return
-            if targeted and mode in {"rate-limit", "gateway"} and fault["count"] == 1:
-                self.reply(429 if mode == "rate-limit" else 503, b"try again later")
+            if targeted and mode == "late" and fault["count"] == 1:
+                fault["pending"] = (
+                    self.command,
+                    self.path,
+                    body,
+                    {
+                        k: v
+                        for k, v in self.headers.items()
+                        if k.lower()
+                        not in {"host", "connection", "content-length", "authorization"}
+                    },
+                )
+                self.reply(500, b"error code: 1102")
+                return
+            if (
+                targeted
+                and mode in {"rate-limit", "gateway", "long-hint"}
+                and fault["count"] == 1
+            ):
+                hint = (
+                    "2"
+                    if mode == "rate-limit"
+                    else formatdate(time.time() + 3, usegmt=True)
+                    if mode == "gateway"
+                    else "3600"
+                )
+                self.reply(
+                    429 if mode == "rate-limit" else 503,
+                    b"try again later",
+                    [("Retry-After", hint)],
+                )
                 return
             if targeted and mode in {"quota", "policy"}:
                 code, status = (
@@ -90,6 +129,35 @@ def fault_endpoint(server):
                 self.reply(503, b"temporarily unavailable")
                 return
             if (
+                mode == "purged"
+                and listing.get("source") == "index"
+                and fault.get("receipt")
+            ):
+                old_revision = fault.pop("receipt")
+                auth = {"Authorization": self.headers["Authorization"]}
+                with closing(
+                    HTTPConnection(upstream.hostname, upstream.port, timeout=20)
+                ) as other:
+                    query = urlencode({"path": fault["path"]})
+                    other.request(
+                        "DELETE",
+                        "/api/v1/file?" + query,
+                        headers={**auth, "If-Match": '"' + old_revision + '"'},
+                    )
+                    deleted = other.getresponse()
+                    assert deleted.status == 200, deleted.status
+                    tombstone = json.loads(deleted.read())["revision"]
+                    other.request(
+                        "DELETE",
+                        "/api/v1/trash?" + query,
+                        headers={**auth, "If-Match": '"' + tombstone + '"'},
+                    )
+                    gone = other.getresponse()
+                    assert gone.status == 200, gone.status
+                    gone.read()
+                self.reply(503, b"temporarily unavailable")
+                return
+            if (
                 fault["stale"]
                 and listing.get("prefix") == fault["path"]
                 and listing.get("source") == "index"
@@ -102,7 +170,12 @@ def fault_endpoint(server):
                 return
             if self.command == "POST" and url.path.endswith("/maintenance/reindex"):
                 fault["repair"] += 1
-                fault["stale"] = False
+                cursor = json.loads(body).get("cursor")
+                fault.setdefault("cursors", []).append(cursor)
+                if fault["mode"] == "page-proof" and fault["repair"] == 2:
+                    self.reply(503, b"temporarily unavailable")
+                    return
+                fault["stale"] = fault["mode"] == "page-proof" and fault["repair"] < 4
             headers = {
                 k: v
                 for k, v in self.headers.items()
@@ -123,6 +196,41 @@ def fault_endpoint(server):
                 c.request(self.command, self.path, body=body, headers=headers)
                 response = c.getresponse()
                 data = response.read()
+                if mode == "purged" and targeted and fault["count"] == 1:
+                    receipt = json.loads(data)
+                    assert response.status == 200, receipt
+                    fault["receipt"] = receipt["revision"]
+                    receipt["index_state"] = "pending"
+                    self.reply(
+                        200,
+                        json.dumps(receipt).encode(),
+                        [("Content-Type", "application/json")],
+                    )
+                    return
+                if (
+                    mode == "late"
+                    and listing.get("source") == "store"
+                    and listing.get("prefix") == fault["path"]
+                    and fault.get("pending")
+                ):
+                    method, target, payload, original = fault.pop("pending")
+                    with closing(
+                        HTTPConnection(upstream.hostname, upstream.port, timeout=20)
+                    ) as pending:
+                        pending.request(
+                            method,
+                            target,
+                            body=payload,
+                            headers={
+                                **original,
+                                "Authorization": self.headers["Authorization"],
+                            },
+                        )
+                        landed = pending.getresponse()
+                        assert landed.status == 200, landed.status
+                        landed.read()
+                if targeted and mode == "late" and fault["count"] > 1:
+                    fault["late_status"] = response.status
                 if (
                     targeted
                     and mode in {"after", "lose-proof", "competing"}
@@ -172,7 +280,7 @@ def exercise_sync_recovery(root, cli):
         args = ["sync", "--remote-profile", "edge"]
 
         def fail(mode, path):
-            f.update(mode=mode, path=path, count=0, ids=[])
+            f.update(mode=mode, path=path, count=0, ids=[], times=[], proofs=0)
 
         fail("before", "file-09.md")
         assert "local → edge: 55" in attempt(cli, "local", args, 0)
@@ -194,14 +302,55 @@ def exercise_sync_recovery(root, cli):
             "lost PUT response recovered using its committed revision; two total versions",
             flush=True,
         )
-        for mode, name in [("rate-limit", "file-10.md"), ("gateway", "file-11.md")]:
+        cli.put("local", file, b"# Late commit\n")
+        fail("late", file)
+        attempt(cli, "local", args, 0)
+        assert (
+            f["count"] == 2
+            and f["late_status"] in (409, 412)
+            and len(set(f["ids"])) == 1
+        ), f
+        assert len(cli("edge", "history", file, "--json").splitlines()) == 3
+        print(
+            "First PUT published after old HEAD was observed; conditional resend returned",
+            f["late_status"],
+            "and sync accepted the original revision exactly once",
+            flush=True,
+        )
+        for mode, name, lower, upper in [
+            ("rate-limit", "file-10.md", 1.95, 12),
+            ("gateway", "file-11.md", 1.90, 12),
+        ]:
             cli.put("local", name, b"# Transient availability\n")
             fail(mode, name)
             attempt(cli, "local", args, 0)
+            elapsed = f["times"][1] - f["times"][0]
             assert (
                 f["count"] == 2
+                and lower <= elapsed <= upper
                 and cli("edge", "cat", name) == b"# Transient availability\n"
+            ), (mode, f)
+            print(
+                mode,
+                "Retry-After resend measured",
+                round(elapsed, 2),
+                "seconds",
+                flush=True,
             )
+        name = "file-12.md"
+        cli.put("local", name, b"# Larger wait\n")
+        fail("long-hint", name)
+        start = time.monotonic()
+        waiting = attempt(cli, "local", args, 6)
+        assert (
+            "RETRY_EXHAUSTED" in waiting
+            and f["count"] == 1
+            and f["proofs"] == 0
+            and time.monotonic() - start < 6
+        ), (waiting, f)
+        print("Retry-After beyond the budget: no early second mutation", flush=True)
+        fail("pass", name)
+        attempt(cli, "local", args, 0)
         three = root / "extra"
         three.mkdir()
         for path in ("new-a.md", "new-b.md", "new-c.md"):
@@ -210,11 +359,32 @@ def exercise_sync_recovery(root, cli):
         fail("lose-proof", "new-b.md")
         stopped = attempt(cli, "local", args, 6)
         assert "new-b.md" in stopped and "checkpointed" in stopped, stopped
+        expected_attempts = int(
+            re.search(r"of (\d+) allowed attempts", stopped).group(1)
+        )
+        assert f["count"] == 1 and f["proofs"] == expected_attempts, (f, stopped)
+        print(
+            "Unavailable proof: one write and",
+            f["proofs"],
+            "single-shot readbacks under one attempt budget",
+            flush=True,
+        )
         assert len(cli("edge", "history", "new-b.md", "--json").splitlines()) == 1
-        fail("pass", "new-b.md")
+        fail("page-proof", "new-b.md")
         f["stale"] = True
         resumed = attempt(cli, "local", args, 0)
-        assert f["repair"] >= 1 and "local → edge: 1" in resumed, (f, resumed)
+        assert f["repair"] == 4 and "local → edge: 1" in resumed, (f, resumed)
+        cursors = f["cursors"]
+        assert (
+            cursors[0] is None
+            and cursors[1]
+            and cursors[1] == cursors[2]
+            and cursors[3] != cursors[2]
+        ), cursors
+        print(
+            "A transient on reindex page two repeated only its cursor; page one ran once",
+            flush=True,
+        )
         assert len(cli("edge", "history", "new-b.md", "--json").splitlines()) == 1
         assert '"live_files": 58' in attempt(cli, "local", args + ["verify"], 0)
         print(
@@ -225,7 +395,7 @@ def exercise_sync_recovery(root, cli):
         for mode in ("persistent", "quota", "policy"):
             fail(mode, file)
             error = attempt(cli, "local", args, 6)
-            expected = 4 if mode == "persistent" else 1
+            expected = expected_attempts if mode == "persistent" else 1
             assert f["count"] == expected, (mode, f, error)
             if mode == "persistent":
                 assert "RETRY_EXHAUSTED" in error and "1102" in error, error
@@ -235,7 +405,7 @@ def exercise_sync_recovery(root, cli):
         fail("pass", "")
         attempt(cli, "local", args + ["resolve", file, "--keep", "local"], 0)
         print(
-            "persistent 1102 made four attempts and exited 6; real quota and policy failed once; the competing edit survived exit 5",
+            "persistent 1102 exhausted the advertised policy and exited 6; real quota and policy failed once; the competing edit survived exit 5",
             flush=True,
         )
         work = root / "checkout"
@@ -261,5 +431,16 @@ def exercise_sync_recovery(root, cli):
         assert len(history) == 2 and history[0]["action"] == "trash", history
         print(
             "working-copy push survived an unacknowledged create, preserved earlier checkpoints and recovered a lost trash response",
+            flush=True,
+        )
+
+        name = "removed-after-receipt.md"
+        cli("local", "put", name, "--create", data=b"# Confirmed\n")
+        fail("purged", name)
+        error = attempt(cli, "local", args, 5)
+        assert f["count"] == 1 and "changed" in error, (f, error)
+        attempt(cli, "edge", ["stat", name], 3)
+        print(
+            "Concurrent trash and purge after an acknowledged create stayed intact.",
             flush=True,
         )

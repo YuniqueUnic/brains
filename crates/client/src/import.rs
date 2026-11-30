@@ -105,7 +105,7 @@ pub fn import_working_tree(
             };
             if !dry_run {
                 let result = endpoint.put(&path, &bytes, media, executable, precondition)?;
-                if result.index_state != "ready" {
+                if result.index_state != brains_application::IndexState::Ready.as_str() {
                     report.index_pending.push(path.clone());
                 }
             }

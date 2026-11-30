@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixes
+
+* **cli:** Transient network connection, timeout, and interrupted response errors now exit with code 6 (previously 8). The sync command retries the affected step and reports the path to resume. Local filesystem and malformed-response errors retain exit code 8.
+
 ### Features
 
 * **server:** `--disable` / `BRAINS_DISABLE=document_conversion,semantic` stops advertising selected capabilities; only the two honestly-withholdable names are accepted and unknown names fail startup. The image and release builds ship the full capability set by default.

@@ -42,6 +42,7 @@ pub(crate) fn ls(client: &dyn Library, args: LsArgs) -> ClientResult<i32> {
                     code: Some(e.code().into()),
                     message: e.to_string(),
                     current_revision: None,
+                    retry_after: None,
                 })?,
             prefix: (!prefix.is_empty()).then(|| prefix.clone()),
             cursor: cursor.clone(),
@@ -117,6 +118,7 @@ pub(crate) fn search(
                         code: Some("INVALID_ARGUMENT".into()),
                         message: format!("unknown search mode `{mode}`"),
                         current_revision: None,
+                        retry_after: None,
                     });
                 }
             },

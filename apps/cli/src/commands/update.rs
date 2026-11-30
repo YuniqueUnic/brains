@@ -38,6 +38,7 @@ fn release_target() -> ClientResult<&'static str> {
             code: Some("UNSUPPORTED_PLATFORM".into()),
             message: format!("no release artifact for {os}/{arch}; install from source with cargo"),
             current_revision: None,
+            retry_after: None,
         }),
     }
 }
@@ -186,6 +187,7 @@ pub(crate) fn update(args: UpdateArgs) -> ClientResult<i32> {
                     code: Some("CONFIRMATION_REQUIRED".into()),
                     message: "no interactive confirmation available; rerun with --yes".into(),
                     current_revision: None,
+                    retry_after: None,
                 });
             }
             Ok(_) => {}

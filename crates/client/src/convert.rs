@@ -38,6 +38,7 @@ pub fn convert_attachment<C: DocumentConverter>(
         code: Some(error.code().into()),
         message: error.to_string(),
         current_revision: None,
+        retry_after: None,
     };
     let source = brains_domain::VaultPath::new(path).map_err(invalid)?;
     let target =
@@ -48,6 +49,7 @@ pub fn convert_attachment<C: DocumentConverter>(
             code: Some("INVALID_ARGUMENT".into()),
             message: "conversion destination must differ from source".into(),
             current_revision: None,
+            retry_after: None,
         });
     }
     let (bytes, revision) = client.get_raw(path)?;
@@ -62,6 +64,7 @@ pub fn convert_attachment<C: DocumentConverter>(
             code: Some("CAPABILITY_UNSUPPORTED".into()),
             message: format!("conversion unavailable for {media}"),
             current_revision: None,
+            retry_after: None,
         });
     }
     let existing = match client.get_raw(target.as_str()) {
@@ -74,6 +77,7 @@ pub fn convert_attachment<C: DocumentConverter>(
         code: Some(error.code().into()),
         message: error.to_string(),
         current_revision: None,
+        retry_after: None,
     })?;
     if converted.markdown.trim().is_empty() {
         return Err(ClientError::transport(
@@ -106,6 +110,7 @@ pub fn convert_attachment<C: DocumentConverter>(
                 code: Some("REVISION_CONFLICT".into()),
                 message: "companion changed during conversion".into(),
                 current_revision: Some(current),
+                retry_after: None,
             });
         }
         return Ok(ConvertReport {

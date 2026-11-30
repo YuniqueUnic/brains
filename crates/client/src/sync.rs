@@ -525,7 +525,7 @@ fn snapshot_mutation(
     media_type: Option<&str>,
     executable: bool,
 ) -> ClientResult<Snapshot> {
-    if result.index_state != "ready" {
+    if result.index_state != brains_application::IndexState::Ready.as_str() {
         return Err(ClientError {
             status: 503,
             code: Some("INDEX_PENDING".into()),
@@ -534,6 +534,7 @@ fn snapshot_mutation(
                 result.entry.path, result.index_state
             ),
             current_revision: Some(result.entry.revision.clone()),
+            retry_after: None,
         });
     }
     Ok(Snapshot {

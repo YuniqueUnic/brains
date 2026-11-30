@@ -1,60 +1,145 @@
 //! Bounded retries for individual file operations. A rejected conditional
 //! write is never retried against a fresh revision.
 
-use std::{thread, time::Duration};
+use std::{
+    num::NonZeroU8,
+    thread,
+    time::{Duration, Instant},
+};
 
-use brains_api_types::{Entry, MutationResult, RevisionDto};
-use brains_application::listing::ListSource;
+use brains_api_types::{Entry, FilePage, MutationResult, ReindexPage, RevisionDto};
+use brains_application::{
+    IndexState,
+    listing::{ListQuery, ListSource},
+};
 use sha2::{Digest, Sha256};
 
-use crate::{ClientError, ClientResult, Precondition, endpoint::FileEndpoint};
+use crate::{
+    ClientError, ClientResult, Precondition,
+    endpoint::{FileEndpoint, ProjectionRepair},
+};
+
+// Endpoint adapters are synchronous. Every HTTP readback and response body
+// in an operation uses the same deadline, including the final ownership check.
+thread_local! { static REQUEST_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
+struct RequestDeadline(Option<Instant>);
+impl RequestDeadline {
+    fn enter(budget: Duration) -> Self {
+        let deadline = Instant::now().checked_add(budget);
+        Self(
+            REQUEST_DEADLINE.replace(match (REQUEST_DEADLINE.get(), deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }),
+        )
+    }
+}
+impl Drop for RequestDeadline {
+    fn drop(&mut self) {
+        REQUEST_DEADLINE.set(self.0);
+    }
+}
+pub(crate) fn request_timeout() -> ClientResult<Option<Duration>> {
+    let Some(deadline) = REQUEST_DEADLINE.get() else {
+        return Ok(None);
+    };
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .map(Some)
+        .ok_or_else(|| ClientError {
+            status: 503,
+            code: None,
+            message: "operation retry deadline reached".into(),
+            current_revision: None,
+            retry_after: None,
+        })
+}
 
 #[derive(Clone, Copy)]
 pub struct RetryPolicy {
-    pub max_retries: u8,
-    pub first_delay: Duration,
+    pub attempts: NonZeroU8,
+    pub base_delay: Duration,
     pub max_delay: Duration,
+    pub budget: Duration,
 }
 
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            max_retries: 3,
-            first_delay: Duration::from_millis(200),
-            max_delay: Duration::from_secs(2),
+            attempts: NonZeroU8::new(6).unwrap(),
+            base_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(14),
+            budget: Duration::from_secs(30),
         }
     }
 }
 
 impl RetryPolicy {
-    pub const ONCE: Self = Self {
-        max_retries: 0,
-        first_delay: Duration::ZERO,
-        max_delay: Duration::ZERO,
-    };
-
     pub fn run<T>(&self, mut step: impl FnMut() -> ClientResult<T>) -> ClientResult<T> {
-        if self.max_retries == 0 {
-            return step();
-        }
-        let mut delay = self.first_delay.min(self.max_delay);
-        for attempt in 0..=self.max_retries {
+        let _deadline = RequestDeadline::enter(self.budget);
+        let start = Instant::now();
+        let mut backoff = self.base_delay.min(self.max_delay);
+        for attempt in 1..=self.attempts.get() {
             let error = match step() {
                 Err(error) if error.is_transient() => error,
                 result => return result,
             };
-            if attempt == self.max_retries {
+            let jitter = backoff.mul_f64(rand::random_range(0.875..=1.0));
+            let delay = jitter.max(error.retry_after.unwrap_or_default());
+            if attempt == self.attempts.get()
+                || start.elapsed().saturating_add(delay) >= self.budget
+            {
                 return Err(ClientError {
                     status: 503,
-                    code: Some("RETRY_EXHAUSTED".into()),
-                    message: format!("{error} after {} attempts", u16::from(attempt) + 1),
+                    code: Some(ClientError::RETRY_EXHAUSTED.into()),
+                    message: format!(
+                        "{error} after {attempt} of {} allowed attempts",
+                        self.attempts
+                    ),
                     current_revision: error.current_revision,
+                    retry_after: error.retry_after,
                 });
             }
             thread::sleep(delay);
-            delay = delay.saturating_mul(2).min(self.max_delay);
+            backoff = backoff.saturating_mul(2).min(self.max_delay);
         }
-        unreachable!("the first attempt always runs")
+        unreachable!("the retry policy allows at least one attempt")
+    }
+}
+
+enum Attempt {
+    Fresh,
+    MaybeCommitted,
+    Committed(Box<Entry>),
+}
+
+impl Attempt {
+    fn recover(
+        &mut self,
+        endpoint: &dyn FileEndpoint,
+        path: &str,
+        intent: &FileMutation<'_>,
+        operation: &str,
+        projection: &mut ProjectionRepair,
+    ) -> ClientResult<Option<MutationResult>> {
+        if matches!(self, Self::MaybeCommitted)
+            && let Some((entry, id)) = matching_revision(endpoint, path, intent)?
+            && id == operation
+        {
+            *self = Self::Committed(Box::new(entry));
+        }
+        match self {
+            Self::Committed(entry) => {
+                projection.confirm(endpoint, entry)?;
+                Ok(Some(MutationResult {
+                    entry: (**entry).clone(),
+                    operation_id: operation.to_owned(),
+                    index_state: IndexState::Ready.as_str().into(),
+                }))
+            }
+            Self::Fresh | Self::MaybeCommitted => Ok(None),
+        }
     }
 }
 
@@ -68,81 +153,33 @@ impl<'a> RetryingEndpoint<'a> {
         Self { inner, policy }
     }
 
-    pub(crate) fn apply(
-        &self,
-        path: &str,
-        intent: &FileMutation<'_>,
-    ) -> ClientResult<MutationResult> {
-        let operation = brains_domain::HexId::generate();
-        let mut ambiguous = false;
-        let result = self.policy.run(|| {
-            if ambiguous && let Some(found) = self.committed(path, intent, operation.as_str())? {
-                return Ok(found);
-            }
-            match self.inner.mutate_with_id(path, intent, operation.as_str()) {
-                Ok(mut result) => {
-                    if result.index_state != "ready" {
-                        ambiguous = true;
-                        self.confirm_projection(&result.entry)?;
-                        result.index_state = "ready".into();
-                    }
-                    Ok(result)
-                }
-                Err(error) => {
-                    ambiguous |= error.is_transient();
-                    Err(error)
-                }
-            }
-        });
-        match result {
-            Err(error) if ambiguous && error.code.as_deref() == Some("RETRY_EXHAUSTED") => self
-                .committed(path, intent, operation.as_str())?
-                .ok_or(error),
-            other => other,
-        }
-    }
-
-    fn committed(
-        &self,
-        path: &str,
-        intent: &FileMutation<'_>,
-        operation: &str,
-    ) -> ClientResult<Option<MutationResult>> {
-        let Some((entry, id)) = self.matching_revision(path, intent)? else {
-            return Ok(None);
-        };
-        if id != operation {
-            return Ok(None);
-        }
-        self.confirm_projection(&entry)?;
-        Ok(Some(MutationResult {
-            entry,
-            operation_id: id,
-            index_state: "ready".into(),
-        }))
-    }
-
     pub(crate) fn matching_revision(
         &self,
         path: &str,
         intent: &FileMutation<'_>,
     ) -> ClientResult<Option<(Entry, String)>> {
-        let Some(head) = self.current_entry(path, ListSource::Store)? else {
-            return Ok(None);
-        };
-        let revision = self.revision_meta(path, &head.revision)?;
-        if revision.path != path
-            || revision.revision != head.revision
-            || revision.generation != head.generation
-            || !intent.matches(&revision)
-        {
-            return Ok(None);
-        }
-        let Some(operation_id) = revision.operation_id else {
-            return Ok(None);
-        };
-        Ok(Some((head, operation_id)))
+        self.policy
+            .run(|| matching_revision(self.inner, path, intent))
     }
+}
+
+fn matching_revision(
+    endpoint: &dyn FileEndpoint,
+    path: &str,
+    intent: &FileMutation<'_>,
+) -> ClientResult<Option<(Entry, String)>> {
+    let Some(head) = endpoint.current_entry(path, ListSource::Store)? else {
+        return Ok(None);
+    };
+    let revision = endpoint.revision_meta(path, &head.revision)?;
+    if revision.path != path
+        || revision.revision != head.revision
+        || revision.generation != head.generation
+        || !intent.matches(&revision)
+    {
+        return Ok(None);
+    }
+    Ok(revision.operation_id.map(|id| (head, id)))
 }
 
 pub enum FileMutation<'a> {
@@ -162,23 +199,6 @@ pub enum FileMutation<'a> {
 }
 
 impl FileMutation<'_> {
-    pub(crate) fn send(
-        &self,
-        to: &(impl FileEndpoint + ?Sized),
-        path: &str,
-    ) -> ClientResult<MutationResult> {
-        match self {
-            Self::Put {
-                base,
-                bytes,
-                media_type,
-                executable,
-            } => to.put(path, bytes, media_type, *executable, base.clone()),
-            Self::Trash { base } => to.trash(path, base),
-            Self::Restore { base, revision } => to.restore(path, revision, base),
-        }
-    }
-
     fn matches(&self, current: &RevisionDto) -> bool {
         let parent = current.parent.as_deref();
         match self {
@@ -214,14 +234,14 @@ impl FileMutation<'_> {
 }
 
 impl FileEndpoint for RetryingEndpoint<'_> {
-    fn current_files(&self) -> ClientResult<Vec<Entry>> {
-        self.inner.current_files_with_retry(self.policy)
+    fn list_page(&self, query: &ListQuery) -> ClientResult<FilePage> {
+        self.policy.run(|| self.inner.list_page(query))
     }
-    fn current_entry(&self, path: &str, source: ListSource) -> ClientResult<Option<Entry>> {
-        self.policy.run(|| self.inner.current_entry(path, source))
+    fn repair_page_size(&self) -> ClientResult<usize> {
+        self.policy.run(|| self.inner.repair_page_size())
     }
-    fn repair_index(&self, expected: &Entry, _policy: RetryPolicy) -> ClientResult<()> {
-        self.inner.repair_index(expected, self.policy)
+    fn repair_page(&self, cursor: Option<&str>, size: usize) -> ClientResult<ReindexPage> {
+        self.policy.run(|| self.inner.repair_page(cursor, size))
     }
     fn revision_meta(&self, path: &str, revision: &str) -> ClientResult<RevisionDto> {
         self.policy.run(|| self.inner.revision_meta(path, revision))
@@ -230,39 +250,58 @@ impl FileEndpoint for RetryingEndpoint<'_> {
         self.policy
             .run(|| self.inner.revision_bytes(path, revision))
     }
-    fn put(
+
+    fn mutate_with_id(
         &self,
         path: &str,
-        bytes: &[u8],
-        media_type: &str,
-        executable: bool,
-        base: Precondition,
+        intent: &FileMutation<'_>,
+        operation: &str,
     ) -> ClientResult<MutationResult> {
-        self.apply(
-            path,
-            &FileMutation::Put {
-                base,
-                bytes,
-                media_type,
-                executable,
-            },
-        )
-    }
-    fn trash(&self, path: &str, revision: &str) -> ClientResult<MutationResult> {
-        self.apply(path, &FileMutation::Trash { base: revision })
-    }
-    fn restore(
-        &self,
-        path: &str,
-        revision: &str,
-        if_current: &str,
-    ) -> ClientResult<MutationResult> {
-        self.apply(
-            path,
-            &FileMutation::Restore {
-                base: if_current,
-                revision,
-            },
-        )
+        let _deadline = RequestDeadline::enter(self.policy.budget);
+        let mut attempt = Attempt::Fresh;
+        let mut projection = ProjectionRepair::default();
+        let mut recover = |state: &mut Attempt| {
+            state.recover(self.inner, path, intent, operation, &mut projection)
+        };
+        let result = self.policy.run(|| {
+            if let Some(found) = recover(&mut attempt)? {
+                return Ok(found);
+            }
+            match self.inner.mutate_with_id(path, intent, operation) {
+                Ok(result) if result.index_state == IndexState::Ready.as_str() => Ok(result),
+                Ok(result) => {
+                    attempt = Attempt::Committed(Box::new(result.entry));
+                    Ok(recover(&mut attempt)?.expect("confirmed receipt"))
+                }
+                Err(error)
+                    if matches!(attempt, Attempt::MaybeCommitted)
+                        && matches!(error.status, 409 | 412) =>
+                {
+                    recover(&mut attempt)?.ok_or(error)
+                }
+                Err(error) => {
+                    if error.is_transient() {
+                        attempt = Attempt::MaybeCommitted;
+                    }
+                    Err(error)
+                }
+            }
+        });
+        match result {
+            Err(error)
+                if !matches!(attempt, Attempt::Fresh)
+                    && error.is_exhausted()
+                    && error.retry_after.is_none_or(|delay| delay.is_zero())
+                    && request_timeout().is_ok() =>
+            {
+                match recover(&mut attempt) {
+                    Ok(Some(found)) => Ok(found),
+                    Ok(None) => Err(error),
+                    Err(proof) if proof.is_transient() => Err(error),
+                    Err(proof) => Err(proof),
+                }
+            }
+            other => other,
+        }
     }
 }

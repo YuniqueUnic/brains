@@ -244,6 +244,7 @@ pub fn rebuild_scope_index(
                     code: Some("REVISION_CONFLICT".into()),
                     message: format!("{path} exists at revision {rev}; pass --if-revision"),
                     current_revision: Some(rev),
+                    retry_after: None,
                 });
             }
         },
