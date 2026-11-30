@@ -5,10 +5,10 @@
 //! vaults never load every file at once.
 
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use brains_format::markdown::{LinkKind, ResolvedLink, extract_links};
-use brains_format::{Frontmatter, NoteStatus, split_frontmatter};
+use brains_format::markdown::{LinkKind, Markdown, ResolvedLink, SpanKind};
+use brains_format::{CheckRule, Frontmatter, NoteStatus, split_frontmatter};
 
 use crate::ClientResult;
 use crate::endpoint::FileEndpoint;
@@ -16,7 +16,7 @@ use crate::endpoint::FileEndpoint;
 /// One finding: the rule that fired, where, and a short fix hint.
 #[derive(Clone, Debug, Serialize)]
 pub struct CheckFinding {
-    pub rule: String,
+    pub rule: CheckRule,
     pub path: String,
     pub hint: String,
 }
@@ -39,8 +39,40 @@ impl CheckReport {
 struct ScannedNote {
     path: brains_domain::VaultPath,
     fm: Frontmatter,
-    body: String,
+    claims: Claims,
     links: Vec<ResolvedLink>,
+}
+
+#[derive(Default)]
+struct Claims {
+    marked: bool,
+    confidence: bool,
+    footnotes: BTreeSet<String>,
+}
+
+impl Claims {
+    fn from_document(document: &Markdown) -> Self {
+        let mut claims = Self::default();
+        for span in &document.spans {
+            match &span.kind {
+                SpanKind::Footnote(id) => {
+                    claims.footnotes.insert(id.to_string());
+                }
+                SpanKind::Text { value, starts_line } => {
+                    let text = value.trim_start().to_ascii_lowercase();
+                    claims.marked |= *starts_line
+                        && (text.starts_with("inference:")
+                            || text.starts_with("推断：")
+                            || text.starts_with("推断:"));
+                    claims.confidence |= text.contains("confidence")
+                        || text.contains("置信")
+                        || text.contains("概率");
+                }
+                _ => {}
+            }
+        }
+        claims
+    }
 }
 
 /// Scan every live note under `prefix` (None = whole vault). Read failures
@@ -72,7 +104,7 @@ pub fn run_check(
             Ok(bytes) => bytes,
             Err(error) => {
                 report.findings.push(CheckFinding {
-                    rule: "unreadable".into(),
+                    rule: CheckRule::Unreadable,
                     path: entry.path.clone(),
                     hint: format!("body could not be read: {error}"),
                 });
@@ -89,11 +121,12 @@ pub fn run_check(
         let fm = yaml
             .map(brains_format::frontmatter::parse)
             .unwrap_or_default();
-        let links = extract_links(&path, body);
+        let document = Markdown::parse(body);
+        let links = document.links(&path);
         scanned.push(ScannedNote {
             path,
             fm,
-            body: body.to_owned(),
+            claims: Claims::from_document(&document),
             links,
         });
     }
@@ -106,14 +139,14 @@ pub fn run_check(
                 LinkKind::Internal => {
                     if !live.contains(&link.target) {
                         report.findings.push(CheckFinding {
-                            rule: "link-unresolved".into(),
+                            rule: CheckRule::LinkUnresolved,
                             path: note.path.as_str().to_owned(),
                             hint: format!("internal target `{}` does not exist (yet)", link.target),
                         });
                     }
                 }
                 LinkKind::OutsideVault => report.findings.push(CheckFinding {
-                    rule: "link-outside-vault".into(),
+                    rule: CheckRule::LinkOutsideVault,
                     path: note.path.as_str().to_owned(),
                     hint: format!("target `{}` escapes the vault", link.target),
                 }),
@@ -142,7 +175,7 @@ pub fn run_check(
             .collect();
         if !referrers.is_empty() {
             report.findings.push(CheckFinding {
-                rule: "deprecated-linked".into(),
+                rule: CheckRule::DeprecatedLinked,
                 path: note.path.as_str().to_owned(),
                 hint: format!(
                     "deprecated but still linked from: {}; update them to a current source",
@@ -155,6 +188,16 @@ pub fn run_check(
     for note in &scanned {
         analyze_note(&mut report, note, today);
     }
+    let ignored: BTreeMap<_, _> = scanned
+        .iter()
+        .filter(|note| !note.fm.ignored_checks.is_empty())
+        .map(|note| (note.path.as_str(), &note.fm.ignored_checks))
+        .collect();
+    report.findings.retain(|finding| {
+        !ignored
+            .get(finding.path.as_str())
+            .is_some_and(|rules| rules.contains(&finding.rule))
+    });
     report
         .findings
         .sort_by(|a, b| a.path.cmp(&b.path).then(a.rule.cmp(&b.rule)));
@@ -173,7 +216,7 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
             continue;
         }
         report.findings.push(CheckFinding {
-            rule: "frontmatter".into(),
+            rule: CheckRule::Frontmatter,
             path: path.as_str().to_owned(),
             hint: warning.clone(),
         });
@@ -188,7 +231,7 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
         && stale_after.as_str() <= today
     {
         report.findings.push(CheckFinding {
-            rule: "stale".into(),
+            rule: CheckRule::Stale,
             path: path.as_str().to_owned(),
             hint: format!("stale_after {stale_after} reached; re-verify, update or deprecate"),
         });
@@ -207,7 +250,7 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
         .is_some_and(|by| !by.starts_with("human:"));
     if machine_generated && fm.verified.is_empty() {
         report.findings.push(CheckFinding {
-            rule: "unconfirmed".into(),
+            rule: CheckRule::Unconfirmed,
             path: path.as_str().to_owned(),
             hint: format!(
                 "generated by `{}` without any verified entry; add verified.by or rewrite",
@@ -220,8 +263,7 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
     // agent-inferred — an explicit inference marker in the body, or a
     // machine-generated draft — must carry sources, a confidence statement
     // and stale_after; missing pieces are reported individually.
-    let inferred = body_contains_inference_marker(&note.body)
-        || (machine_generated && fm.status == NoteStatus::Draft);
+    let inferred = note.claims.marked || (machine_generated && fm.status == NoteStatus::Draft);
     if inferred {
         for (present, label, fix) in [
             (
@@ -230,7 +272,7 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
                 "add sources: [{id, resource}]",
             ),
             (
-                body_mentions_confidence(&note.body),
+                note.claims.confidence,
                 "a confidence statement",
                 "state how confident the inference is",
             ),
@@ -242,7 +284,7 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
         ] {
             if !present {
                 report.findings.push(CheckFinding {
-                    rule: "inferred-unsupported".into(),
+                    rule: CheckRule::InferredUnsupported,
                     path: path.as_str().to_owned(),
                     hint: format!("agent-inferred content lacks {label}: {fix}"),
                 });
@@ -252,46 +294,13 @@ fn analyze_note(report: &mut CheckReport, note: &ScannedNote, today: &str) {
 
     // Footnote references without a matching sources[].id.
     let ids: Vec<&str> = fm.sources.iter().map(|s| s.id.as_str()).collect();
-    for footnote in footnote_ids(&note.body) {
+    for footnote in &note.claims.footnotes {
         if !ids.contains(&footnote.as_str()) {
             report.findings.push(CheckFinding {
-                rule: "footnote-without-source".into(),
+                rule: CheckRule::FootnoteWithoutSource,
                 path: path.as_str().to_owned(),
                 hint: format!("footnote `[^{footnote}]` has no sources entry with id `{footnote}`"),
             });
         }
     }
-}
-
-/// `[^id]` footnote references anywhere in the body. Definition lines
-/// (`[^id]: text`) declare, they do not reference.
-fn footnote_ids(body: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    let mut index = 0;
-    while let Some(offset) = body[index..].find("[^") {
-        let marker = index + offset;
-        let start = marker + 2;
-        let Some(close) = body[start..].find(']') else {
-            break;
-        };
-        let id = &body[start..start + close];
-        let after = body[start + close + 1..].strip_prefix(':');
-        let at_line_start = body[..marker].rfind('\n').map(|at| at + 1).unwrap_or(0) == marker;
-        let is_definition = at_line_start && after.is_some();
-        if !id.is_empty() && !is_definition && !ids.iter().any(|seen| seen == id) {
-            ids.push(id.to_owned());
-        }
-        index = start + close + 1;
-    }
-    ids
-}
-
-fn body_contains_inference_marker(body: &str) -> bool {
-    let lowered = body.to_lowercase();
-    lowered.contains("推断") || lowered.contains("inferred") || lowered.contains("inference:")
-}
-
-fn body_mentions_confidence(body: &str) -> bool {
-    let lowered = body.to_lowercase();
-    lowered.contains("confidence") || lowered.contains("置信") || lowered.contains("概率")
 }

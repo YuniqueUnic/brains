@@ -3,7 +3,8 @@
 //! code blocks never contribute links. Wikilinks are intentionally not
 //! indexed in P0 (design §6.1: ambiguous `[[x]]` must not be auto-resolved).
 
-use pulldown_cmark::{Event, Options, Parser};
+mod spans;
+pub use spans::{Markdown, MarkdownSpan, SpanKind};
 
 use brains_domain::VaultPath;
 
@@ -44,18 +45,48 @@ pub struct ParsedDocument {
 /// Extract and resolve standard links relative to `source_path`.
 /// Relative targets may contain `../` but must resolve inside the vault.
 pub fn extract_links(source_path: &VaultPath, body: &str) -> Vec<ResolvedLink> {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH);
-    let parser = Parser::new_ext(body, options);
-    let mut links = Vec::new();
-    for event in parser {
-        if let Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) = event
-            && let Some(link) = resolve_target(source_path, &dest_url)
-        {
-            links.push(link);
-        }
+    Markdown::parse(body).links(source_path)
+}
+
+impl Markdown<'_> {
+    pub fn links(&self, source_path: &VaultPath) -> Vec<ResolvedLink> {
+        self.spans
+            .iter()
+            .filter_map(|span| match &span.kind {
+                SpanKind::Link { destination, .. } => resolve_target(source_path, destination),
+                _ => None,
+            })
+            .collect()
     }
-    links
+
+    pub fn title(&self, frontmatter_title: Option<&str>) -> Option<String> {
+        if let Some(title) = frontmatter_title {
+            return Some(title.to_owned());
+        }
+        let limit = self
+            .source
+            .split_inclusive('\n')
+            .take(200)
+            .map(str::len)
+            .sum::<usize>();
+        self.spans.iter().find_map(|span| {
+            if span.range.start >= limit || !matches!(span.kind, SpanKind::Heading(1)) {
+                return None;
+            }
+            let prefix = self.source[..span.range.start].trim_end_matches([' ', '\t']);
+            if !prefix.is_empty() && !prefix.ends_with(['\n', '\r']) {
+                return None;
+            }
+            self.source[span.range.clone()]
+                .lines()
+                .next()?
+                .trim()
+                .strip_prefix("# ")
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned)
+        })
+    }
 }
 
 fn resolve_target(source_path: &VaultPath, dest: &str) -> Option<ResolvedLink> {
@@ -139,25 +170,5 @@ fn has_scheme(dest: &str) -> bool {
 /// Title precedence: frontmatter `title`, else the first ATX heading in the
 /// body (scanning a bounded number of lines, ignoring fenced code).
 pub fn extract_title(frontmatter_title: Option<&str>, body: &str) -> Option<String> {
-    if let Some(title) = frontmatter_title {
-        return Some(title.to_owned());
-    }
-    let mut in_fence = false;
-    for line in body.lines().take(200) {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        if let Some(title) = trimmed.strip_prefix("# ") {
-            let title = title.trim();
-            if !title.is_empty() {
-                return Some(title.to_owned());
-            }
-        }
-    }
-    None
+    Markdown::parse(body).title(frontmatter_title)
 }

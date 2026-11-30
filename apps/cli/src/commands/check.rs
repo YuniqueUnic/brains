@@ -2,8 +2,8 @@
 //! output. Exit codes: 0 clean, 10 findings. `--okf` switches to the OKF
 //! v0.2 conformance rules of issue #20.
 
-use brains_client::check::{CheckFinding, run_check};
-use brains_client::{ClientError, ClientResult, Library};
+use brains_client::check::run_check;
+use brains_client::{ClientResult, Library};
 
 pub(crate) fn check(
     client: &dyn Library,
@@ -11,41 +11,23 @@ pub(crate) fn check(
     json: bool,
     okf: bool,
 ) -> ClientResult<i32> {
-    let today = brains_domain::timestamp::today_utc();
-    let (findings, checked, skipped) = if okf {
-        let rows = brains_client::okf::okf_conformance(client, prefix)?;
-        let count = rows.len();
-        let findings = rows
-            .into_iter()
-            .map(|row| CheckFinding {
-                rule: row.rule,
-                path: row.path,
-                hint: row.hint,
-            })
-            .collect::<Vec<_>>();
-        (findings, count, 0)
+    let report = if okf {
+        brains_client::okf::okf_conformance(client, prefix)?
     } else {
-        let report = run_check(client, prefix, &today)?;
-        (report.findings, report.checked, report.skipped)
+        run_check(client, prefix, &brains_domain::timestamp::today_utc())?
     };
     if json {
-        let payload = serde_json::json!({
-            "checked": checked,
-            "skipped": skipped,
-            "findings": findings,
-        });
-        serde_json::to_string_pretty(&payload)
-            .map_err(|e| ClientError::transport(e.to_string()))?
-            .lines()
-            .for_each(|line| println!("{line}"));
+        super::print_pretty(&report)?;
     } else {
-        for finding in &findings {
+        for finding in &report.findings {
             println!("{}\t{}\t{}", finding.rule, finding.path, finding.hint);
         }
         eprintln!(
-            "checked {checked} files ({skipped} skipped): {} findings",
-            findings.len()
+            "checked {} files ({} skipped): {} findings",
+            report.checked,
+            report.skipped,
+            report.findings.len()
         );
     }
-    Ok(if findings.is_empty() { 0 } else { 10 })
+    Ok(if report.clean() { 0 } else { 10 })
 }

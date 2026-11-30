@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use brains_format::{NoteStatus, split_frontmatter};
+use crate::check::{CheckFinding, CheckReport};
+use brains_format::{CheckRule, split_frontmatter};
 use serde::Serialize;
 
 use crate::endpoint::FileEndpoint;
@@ -31,21 +32,6 @@ fn invalid(message: &str) -> ClientError {
         code: Some("OKF_INVALID".into()),
         message: message.to_owned(),
         current_revision: None,
-    }
-}
-
-/// Frontmatter fields the exporter reads from a note. The body is never
-/// rewritten, so unknown keys round-trip byte-for-byte.
-struct NoteFrontmatter {
-    title: Option<String>,
-    description: Option<String>,
-}
-
-fn parse_frontmatter_lines(yaml: &str) -> NoteFrontmatter {
-    let fm = brains_format::frontmatter::parse(yaml);
-    NoteFrontmatter {
-        title: fm.title.clone(),
-        description: fm.description.clone(),
     }
 }
 
@@ -124,7 +110,7 @@ pub fn export_okf(
         } else {
             (None, "")
         };
-        let fm = fm_yaml.map(parse_frontmatter_lines);
+        let fm = fm_yaml.map(brains_format::frontmatter::parse);
         if is_markdown && name != INDEX_FILE && name != LOG_FILE {
             let title = fm
                 .as_ref()
@@ -232,7 +218,7 @@ pub fn rebuild_scope_index(
             .ok()
             .and_then(|text| {
                 let (yaml, body) = split_frontmatter(text);
-                let fm = yaml.map(parse_frontmatter_lines);
+                let fm = yaml.map(brains_format::frontmatter::parse);
                 brains_format::extract_title(fm.as_ref().and_then(|fm| fm.title.as_deref()), body)
             })
             .unwrap_or_else(|| name.clone());
@@ -289,8 +275,8 @@ fn endpoint_current_revision(
 pub fn okf_conformance(
     endpoint: &dyn FileEndpoint,
     prefix: Option<&str>,
-) -> ClientResult<Vec<OkfFinding>> {
-    let mut findings = Vec::new();
+) -> ClientResult<CheckReport> {
+    let mut report = CheckReport::default();
     let files = endpoint.current_files()?;
     for entry in &files {
         if entry.state != "live" {
@@ -306,20 +292,23 @@ pub fn okf_conformance(
         if !(name.ends_with(".md") || name.ends_with(".markdown")) {
             continue;
         }
+        report.checked += 1;
         let bytes = endpoint.revision_bytes(&entry.path, &entry.revision)?;
         let Ok(text) = std::str::from_utf8(&bytes) else {
+            report.skipped += 1;
             continue;
         };
         let (yaml, _) = split_frontmatter(text);
         let Some(yaml) = yaml else {
-            findings.push(OkfFinding {
-                rule: "okf-frontmatter-missing".into(),
+            report.findings.push(CheckFinding {
+                rule: CheckRule::OkfFrontmatterMissing,
                 path: entry.path.clone(),
                 hint: "non-reserved markdown needs parseable frontmatter with a type".into(),
             });
             continue;
         };
         let fm = brains_format::frontmatter::parse(yaml);
+        let mut findings = Vec::new();
         if reserved {
             // Reserved files follow the spec: index/log types.
             if fm
@@ -327,38 +316,31 @@ pub fn okf_conformance(
                 .as_deref()
                 .is_none_or(|t| t != "Index" && t != "Log")
             {
-                findings.push(OkfFinding {
-                    rule: "okf-reserved-type".into(),
+                findings.push(CheckFinding {
+                    rule: CheckRule::OkfReservedType,
                     path: entry.path.clone(),
                     hint: format!("reserved file `{name}` must declare type: Index or Log"),
                 });
             }
-            continue;
-        }
-        if fm.type_.as_deref().is_none_or(str::is_empty) {
-            findings.push(OkfFinding {
-                rule: "okf-type-missing".into(),
+        } else if fm.type_.as_deref().is_none_or(str::is_empty) {
+            findings.push(CheckFinding {
+                rule: CheckRule::OkfTypeMissing,
                 path: entry.path.clone(),
                 hint: format!("frontmatter needs a non-empty type (default `{DEFAULT_TYPE}`)"),
             });
         }
-        if fm.status == NoteStatus::Stable && fm.type_.is_some() {
-            // fine: absent status is stable per spec
-        }
         for warning in &fm.warnings {
-            findings.push(OkfFinding {
-                rule: "okf-frontmatter-warning".into(),
+            findings.push(CheckFinding {
+                rule: CheckRule::OkfFrontmatterWarning,
                 path: entry.path.clone(),
                 hint: warning.clone(),
             });
         }
+        report.findings.extend(
+            findings
+                .into_iter()
+                .filter(|finding| !fm.ignored_checks.contains(&finding.rule)),
+        );
     }
-    Ok(findings)
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct OkfFinding {
-    pub rule: String,
-    pub path: String,
-    pub hint: String,
+    Ok(report)
 }

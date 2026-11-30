@@ -68,6 +68,7 @@ pub struct Frontmatter {
     pub stale_after: Option<String>,
     pub verified: Vec<Verification>,
     pub sources: Vec<SourceRef>,
+    pub ignored_checks: Vec<crate::CheckRule>,
     /// Non-fatal parse findings; the blob keeps the original bytes.
     pub warnings: Vec<String>,
 }
@@ -188,6 +189,32 @@ pub fn parse(yaml: &str) -> Frontmatter {
             }
             "verified" => fm.verified = parse_verified(&value, &mut fm.warnings),
             "sources" => fm.sources = parse_sources(&value, &mut fm.warnings),
+            "check" => match value.get("ignore").and_then(Value::as_array) {
+                Some(rules) => {
+                    let warnings_before = fm.warnings.len();
+                    for rule in rules {
+                        match serde_json::from_value(rule.clone()) {
+                            Ok(rule) => fm.ignored_checks.push(rule),
+                            Err(_) => fm
+                                .warnings
+                                .push(format!("unknown rule in `check.ignore`: {rule}")),
+                        }
+                    }
+                    // A broken ignore list must still report its own configuration error.
+                    if fm.warnings.len() != warnings_before {
+                        fm.ignored_checks.retain(|rule| {
+                            !matches!(
+                                rule,
+                                crate::CheckRule::Frontmatter
+                                    | crate::CheckRule::OkfFrontmatterWarning
+                            )
+                        });
+                    }
+                }
+                None => fm
+                    .warnings
+                    .push("`check.ignore` must be a list of rule names".into()),
+            },
             // Display-only property: read from the document, never indexed.
             "links" => {}
             other => fm.warnings.push(format!("ignored unknown key `{other}`")),
