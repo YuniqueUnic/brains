@@ -82,5 +82,12 @@ pub trait UsageStore: Send + Sync {
         attempt_id: &'a str,
         outcome: Settlement,
     ) -> BoxFuture<'a, DomainResult<()>>;
+    /// Include current ledger keys even when an earlier fixed reset was superseded by a monthly schedule.
+    fn usage_including<'a>(
+        &'a self,
+        _keys: &'a [String],
+    ) -> BoxFuture<'a, DomainResult<Vec<BudgetUsage>>> {
+        self.usage()
+    }
     fn usage(&self) -> BoxFuture<'_, DomainResult<Vec<BudgetUsage>>>;
 }

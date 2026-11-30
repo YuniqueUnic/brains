@@ -52,7 +52,9 @@ const resources = {
   pricing: "Review provider pricing",
   billingPeriods: "Billing periods (UTC)",
   billingHelp:
-    "Use the account’s actual provider billing dates. Periods do not renew automatically. Enabling storage budgets requires a current R2 period.",
+    "Enter the renewal day shown in your provider’s UTC billing settings, or enter fixed start and end dates. A monthly day past the end of a short month falls on its last day.",
+  monthlyDay: "Monthly renewal day (UTC)",
+  periodDay: "{{service}} monthly renewal day",
   starts: "Starts (UTC)",
   ends: "Ends (UTC)",
   periodStart: "{{service}} period start",

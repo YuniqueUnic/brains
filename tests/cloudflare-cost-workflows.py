@@ -88,7 +88,11 @@ assert consumed(after, "r2-class-b") == consumed(before, "r2-class-b")
 assert consumed(after, "d1-writes") - consumed(before, "d1-writes") == 17
 print("empty authoritative page: no phantom R2 read or redundant ledger write", flush=True)
 
+before = control()
 put("cost/live.md", "# Live source\nVersioned content remains authoritative.")
+queued = control()
+assert queued["calls"] == before["calls"] and states(queued, "cost/live.md") == ["pending"]
+assert states(control("tick"), "cost/live.md") == ["queued"]
 control("provider", {"existingStatus": "error"})
 before = control("arm")
 request("POST", "/api/v1/unknown", {}, expected=404)
@@ -103,16 +107,19 @@ print("failed response does not dispatch; rejected managed item stops without au
 
 control("provider", {"status": "completed"})
 request("POST", "/api/v1/maintenance/reindex", {"limit": 2})
+assert states(control("tick"), "cost/live.md") == ["queued"]
 ready = control("tick")
 assert states(ready, "cost/live.md") == ["ready"], ready
 assert ready["calls"]["upload"] == 2 and ready["calls"]["delete"] == 1
 print("explicit maintenance resets one failed provider item and resumes to ready", flush=True)
 
 created = put("cost/remove.md", "# Delete me\nNo background resurrection.")
+assert states(control("tick"), "cost/remove.md") == ["queued"]
 control("provider", {"deleteFails": True})
 trashed, _ = request("DELETE", route("cost/remove.md"), headers={"If-Match": '"' + created["revision"] + '"'})
 request("DELETE", route("cost/remove.md", trash=True), headers={"If-Match": '"' + trashed["revision"] + '"'})
-paused = control()
+assert states(control(), "cost/remove.md") == ["deleting"]
+paused = control("tick")
 assert states(paused, "cost/remove.md") == ["delete_failed"]
 control("provider", {"deleteFails": False})
 request("POST", "/api/v1/maintenance/reindex", {"limit": 2})
@@ -149,7 +156,8 @@ assert before["calls"] == after["calls"]
 updated = request("PUT", route("manual/current.md"), b"Updated manual source",
                   {"Content-Type": "text/markdown", "If-Match": '\"' + manual["revision"] + '\"'})[0]
 assert control()["calls"]["upload"] == before["calls"]["upload"]
-assert sorted(states(control(), "manual/current.md")) == ["deleted", "pending"]
+assert sorted(states(control(), "manual/current.md")) == ["deleting", "pending"]
+assert sorted(states(control("tick"), "manual/current.md")) == ["deleted", "pending"]
 request("DELETE", route("manual/current.md"), headers={"If-Match": '\"' + updated["revision"] + '\"'})
 assert states(control("tick"), "manual/current.md") == ["deleted", "deleted"]
 control("publication", {"mode": "automatic"})

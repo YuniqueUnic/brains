@@ -8,10 +8,12 @@ pub mod check;
 pub mod convert;
 pub mod endpoint;
 pub mod export;
+pub mod filesystem;
 pub mod import;
 pub mod library;
 pub mod local;
 pub mod okf;
+pub mod retry;
 pub mod seed;
 pub mod sync;
 #[cfg(feature = "url-import")]
@@ -25,83 +27,14 @@ use brains_api_types::{
     ReindexPage, RestoreBody, SearchPage, Session, TransferBody, TransferResult,
 };
 use brains_domain::Capabilities;
-use brains_domain::DomainError;
 
-#[derive(Debug)]
-pub struct ClientError {
-    pub status: u16,
-    pub code: Option<String>,
-    pub message: String,
-    pub current_revision: Option<String>,
-}
-
-impl ClientError {
-    pub fn transport(message: String) -> Self {
-        Self {
-            status: 0,
-            code: None,
-            message,
-            current_revision: None,
-        }
-    }
-
-    /// Process exit code per design §12.2.
-    pub fn exit_code(&self) -> i32 {
-        match self.status {
-            0 => 8, // network/transport
-            400 | 413 | 422 | 428 => 2,
-            401 | 403 => 4,
-            404 | 410 => 3,
-            409 | 412 => 5,
-            429 | 503 => 6,
-            501 => 9,
-            _ => 8,
-        }
-    }
-}
-
-impl std::fmt::Display for ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.status == 0 {
-            write!(f, "I/O error: {}", self.message)
-        } else {
-            write!(
-                f,
-                "{}: {}",
-                self.code.as_deref().unwrap_or("REQUEST_FAILED"),
-                self.message
-            )
-        }
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl From<ClientError> for DomainError {
-    fn from(error: ClientError) -> Self {
-        DomainError::Internal(error.to_string())
-    }
-}
-
-pub type ClientResult<T> = Result<T, ClientError>;
+mod error;
+pub use error::{ClientError, ClientResult};
 
 pub struct BrainClient {
     http: reqwest::blocking::Client,
     base_url: String,
     token: String,
-}
-
-#[derive(serde::Deserialize)]
-struct ErrorShape {
-    error: ErrorDetailShape,
-}
-
-#[derive(serde::Deserialize)]
-struct ErrorDetailShape {
-    code: String,
-    message: String,
-    #[serde(default)]
-    current_revision: Option<String>,
 }
 
 impl BrainClient {
@@ -128,35 +61,21 @@ impl BrainClient {
         HeaderValue::from_str(&format!("Bearer {}", self.token)).expect("token header")
     }
 
-    fn decode_error(&self, status: u16, body: &str) -> ClientError {
-        match serde_json::from_str::<ErrorShape>(body) {
-            Ok(shape) => ClientError {
-                status,
-                code: Some(shape.error.code),
-                message: shape.error.message,
-                current_revision: shape.error.current_revision,
-            },
-            Err(_) => ClientError {
-                status,
-                code: None,
-                message: body.chars().take(300).collect(),
-                current_revision: None,
-            },
-        }
-    }
-
     fn send(
         &self,
         request: reqwest::blocking::RequestBuilder,
     ) -> ClientResult<reqwest::blocking::Response> {
+        let request = match retry::request_timeout()? {
+            Some(remaining) => request.timeout(remaining),
+            None => request,
+        };
         let response = request
             .header(reqwest::header::AUTHORIZATION, self.auth())
             .send()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+            .map_err(ClientError::http_io)?;
         let status = response.status().as_u16();
         if status == 401 {
-            let body = response.text().unwrap_or_default();
-            return Err(self.decode_error(status, &body));
+            return Err(ClientError::from_response(response));
         }
         Ok(response)
     }
@@ -166,12 +85,10 @@ impl BrainClient {
         response: reqwest::blocking::Response,
     ) -> ClientResult<T> {
         let status = response.status().as_u16();
-        let text = response
-            .text()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
         if status >= 400 {
-            return Err(self.decode_error(status, &text));
+            return Err(ClientError::from_response(response));
         }
+        let text = response.text().map_err(ClientError::http_io)?;
         serde_json::from_str(&text)
             .map_err(|e| ClientError::transport(format!("malformed response: {e}")))
     }
@@ -273,8 +190,7 @@ impl Library for BrainClient {
         let response = self.send(self.http.get(self.url("/api/v1/file", &query)))?;
         let status = response.status().as_u16();
         if status >= 400 {
-            let text = response.text().unwrap_or_default();
-            return Err(self.decode_error(status, &text));
+            return Err(ClientError::from_response(response));
         }
         let etag = response
             .headers()
@@ -282,9 +198,7 @@ impl Library for BrainClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        let bytes = response
-            .bytes()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+        let bytes = response.bytes().map_err(ClientError::http_io)?;
         Ok((bytes.to_vec(), etag.trim_matches('"').to_owned()))
     }
 
@@ -368,12 +282,9 @@ impl Library for BrainClient {
         let response = self.send(self.http.get(self.url("/api/v1/revision", &query)))?;
         let status = response.status().as_u16();
         if status >= 400 {
-            let text = response.text().unwrap_or_default();
-            return Err(self.decode_error(status, &text));
+            return Err(ClientError::from_response(response));
         }
-        let bytes = response
-            .bytes()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+        let bytes = response.bytes().map_err(ClientError::http_io)?;
         Ok(bytes.to_vec())
     }
 
@@ -517,32 +428,4 @@ pub fn urlencode(raw: &str) -> String {
         }
     }
     out
-}
-
-impl From<DomainError> for ClientError {
-    fn from(error: DomainError) -> Self {
-        let status = match error {
-            DomainError::InvalidArgument(_) => 400,
-            DomainError::InvalidFormat(_) | DomainError::ChecksumMismatch { .. } => 422,
-            DomainError::Unauthenticated => 401,
-            DomainError::Forbidden(_) => 403,
-            DomainError::NotFound { .. } => 404,
-            DomainError::Trashed { .. } => 410,
-            DomainError::PurgeLive { .. } | DomainError::EditMismatch { .. } => 409,
-            DomainError::RevisionConflict { .. } => 412,
-            DomainError::TooLarge { .. } => 413,
-            DomainError::PreconditionRequired => 428,
-            DomainError::CapabilityUnsupported(_) => 501,
-            DomainError::IndexUnavailable(_) | DomainError::StorageUnavailable(_) => 503,
-            DomainError::QuotaExceeded { .. } => 429,
-            DomainError::ResourcePolicy(_) => 503,
-            DomainError::Internal(_) => 500,
-        };
-        Self {
-            status,
-            code: Some(error.code().into()),
-            message: error.to_string(),
-            current_revision: error.current_revision().map(str::to_owned),
-        }
-    }
 }

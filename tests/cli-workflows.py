@@ -111,6 +111,19 @@ def exercise(root, source_mode, local_url=None, local_token=None):
     assert next(item for item in remote_files if item["path"] == "bin/run.sh")["state"] == "trashed"
     cli("local", *sync_args, "verify")
     print("sync: dry-run, disjoint text merge, binary conflict/resolution and delete passed")
+
+    if source_mode == "local":
+        batch = root / "many" / "bulk"
+        batch.mkdir(parents=True)
+        for n in range(55):
+            (batch / f"note-{n:02}.md").write_text(f"# Batch {n}\n")
+        cli("local", "import", batch.parent)
+        assert "local → cloud: 55" in cli("local", *sync_args).decode()
+        verification = json.loads(cli("local", *sync_args, "verify").decode().split("Verified current")[0])
+        assert verification["live_files"] >= 55 and not verification["mismatches"], verification
+        assert "local → cloud: 0" in cli("local", *sync_args).decode()
+        assert len(cli("cloud", "history", "bulk/note-09.md", "--json").splitlines()) == 1
+        print("Worker bulk sync: 55 writes, matching content and stable history on rerun")
     for profile in ("local", "cloud"):
         exercise_repeated_relations(cli, profile)
         exercise_path_subtrees(cli, profile)

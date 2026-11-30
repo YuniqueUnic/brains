@@ -175,6 +175,8 @@ pub mod brains {
     pub struct ResourceBillingCycle {
         pub id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        pub anchor_day: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         pub start: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub end: Option<i64>,
@@ -2697,6 +2699,8 @@ pub mod brains {
         pub struct brains_ResourceBillingCycle {
             pub id: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub anchor_day: Option<u8>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub start: Option<i64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub end: Option<i64>,
@@ -2706,6 +2710,7 @@ pub mod brains {
             fn from(value: super::ResourceBillingCycle) -> Self {
                 Self {
                     id: value.id,
+                    anchor_day: value.anchor_day,
                     start: value.start,
                     end: value.end,
                 }
@@ -2716,6 +2721,7 @@ pub mod brains {
             fn from(value: brains_ResourceBillingCycle) -> Self {
                 Self {
                     id: value.id,
+                    anchor_day: value.anchor_day,
                     start: value.start,
                     end: value.end,
                 }
@@ -4680,6 +4686,8 @@ pub mod brains {
         pub struct brains_ResourceBillingCycle {
             pub id: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub anchor_day: Option<u8>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub start: Option<i64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub end: Option<i64>,
@@ -4689,6 +4697,7 @@ pub mod brains {
             fn from(value: super::ResourceBillingCycle) -> Self {
                 Self {
                     id: value.id,
+                    anchor_day: value.anchor_day,
                     start: value.start,
                     end: value.end,
                 }
@@ -4699,6 +4708,7 @@ pub mod brains {
             fn from(value: brains_ResourceBillingCycle) -> Self {
                 Self {
                     id: value.id,
+                    anchor_day: value.anchor_day,
                     start: value.start,
                     end: value.end,
                 }

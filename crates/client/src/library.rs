@@ -17,6 +17,7 @@ pub trait Library: crate::archive::ArchiveEndpoint {
             code: Some("CAPABILITY_UNSUPPORTED".into()),
             message: "remote conversion is not available".into(),
             current_revision: None,
+            retry_after: None,
         })
     }
     fn import_public_url(
@@ -29,6 +30,7 @@ pub trait Library: crate::archive::ArchiveEndpoint {
             code: Some("CAPABILITY_UNSUPPORTED".into()),
             message: "remote URL import is not available".into(),
             current_revision: None,
+            retry_after: None,
         })
     }
     fn resource_status(&self) -> ClientResult<brains_sdk::ResourceReport> {
@@ -37,6 +39,7 @@ pub trait Library: crate::archive::ArchiveEndpoint {
             code: Some("CAPABILITY_UNSUPPORTED".into()),
             message: "resource policy is not available".into(),
             current_revision: None,
+            retry_after: None,
         })
     }
     fn capabilities(&self) -> ClientResult<Capabilities>;

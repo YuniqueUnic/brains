@@ -86,6 +86,7 @@ pub async fn configure(
     ));
     let mut control = brains_application::resource_settings::ResourceControl::load(
         deployed,
+        account.clone(),
         Arc::new(D1ResourceSettingsStore::new(database()?).with_accounting(accounting.clone())),
         usage,
     )
@@ -100,7 +101,7 @@ pub async fn configure(
     );
     vault.resources = Some(budget.clone());
     if let Some(snapshot) = snapshot {
-        control = control.with_snapshot(snapshot, &budget.account)?;
+        control = control.with_snapshot(snapshot)?;
     }
     vault.resource_control = Some(Arc::new(control));
     let store = store.with_budget(budget.clone());

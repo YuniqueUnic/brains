@@ -46,6 +46,9 @@ impl ResourceProfile {
     pub fn parse(json: &str) -> DomainResult<Self> {
         let profile: Self = serde_json::from_str(json)
             .map_err(|e| DomainError::InvalidArgument(format!("resource profile: {e}")))?;
+        for cycle in profile.context.billing_cycles.values().flatten() {
+            cycle.validate()?;
+        }
         let mut ids = BTreeSet::new();
         for rule in &profile.rules {
             if rule.id.is_empty() || !ids.insert(&rule.id) {
@@ -101,7 +104,7 @@ impl ResourceProfile {
                 rule.id
             )));
         }
-        let window = rule.window.resolve(now, &self.context)?;
+        let (window, ledger) = rule.window.resolved_windows(now, &self.context)?;
         let (base_unit, _) = canonical_unit(&rule.measure.unit)?;
         // Aliases and policy values do not identify consumption.
         let identity = serde_json::to_vec(&(
@@ -113,7 +116,7 @@ impl ResourceProfile {
         ))
         .map_err(|e| DomainError::Internal(e.to_string()))?;
         let meter = hex::encode(Sha256::digest(identity));
-        let key = serde_json::to_vec(&(&meter, window.start, window.end))
+        let key = serde_json::to_vec(&(&meter, ledger.start, ledger.end))
             .map_err(|e| DomainError::Internal(e.to_string()))?;
         Ok(BudgetCharge {
             key: hex::encode(Sha256::digest(key)),

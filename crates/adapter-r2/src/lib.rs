@@ -316,15 +316,20 @@ impl HeadStore for R2ContentStore {
                 .map(VaultPath::trusted)
                 .collect();
             paths.sort();
-            paths.truncate(limit);
-
-            self.charge("class_b_operations", paths.len()).await?;
-            let mut heads = Vec::with_capacity(paths.len());
-            for path in &paths {
-                // A head vanishing between scan and read is the filesystem
-                // adapter's skip-and-continue case, not an error.
-                if let Some(stored) = self.read_head(path).await? {
-                    heads.push(stored);
+            let mut candidates = paths.into_iter();
+            let mut heads = Vec::with_capacity(limit.min(candidates.len()));
+            while heads.len() < limit {
+                let needed = (limit - heads.len()).min(candidates.len());
+                if needed == 0 {
+                    break;
+                }
+                self.charge("class_b_operations", needed).await?;
+                for path in candidates.by_ref().take(needed) {
+                    // A purge between list and GET must not turn a full page
+                    // into a false end cursor. Charge each replacement GET.
+                    if let Some(stored) = self.read_head(&path).await? {
+                        heads.push(stored);
+                    }
                 }
             }
             Ok(heads)

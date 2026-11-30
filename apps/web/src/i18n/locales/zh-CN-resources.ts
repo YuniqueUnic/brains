@@ -51,7 +51,9 @@ const resources = {
   pricing: "查看服务商定价",
   billingPeriods: "账期（UTC）",
   billingHelp:
-    "填写账号实际服务商账期。账期不会自动续期；启用存储预算前，需要有效的当前 R2 账期。",
+    "填写服务商账户的 UTC 月结日，或填写固定账期的起止时间。如果当月没有所填的日期，月结日取该月最后一天。",
+  monthlyDay: "每月结算日（UTC）",
+  periodDay: "{{service}} 每月结算日",
   starts: "开始时间（UTC）",
   ends: "结束时间（UTC）",
   periodStart: "{{service}} 账期开始时间",

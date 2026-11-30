@@ -142,6 +142,10 @@ class LocalWorkflows(unittest.TestCase):
                         self.assertEqual(cli(profile, "cat", "README.md"), mixed)
 
 
+    def test_given_transient_failures_and_lost_responses_when_syncing_and_pushing_progress_is_recoverable(self):
+        from sync_retry_workflow import exercise_sync_recovery
+        exercise_sync_recovery(self.root, self.cli)
+
     def test_build_identity_is_reported_by_the_running_instance(self):
         """Given CLI/server binaries, version and instance reports agree without starting on --version."""
         version_dir = self.root / "version-only"

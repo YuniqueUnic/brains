@@ -31,6 +31,11 @@ pub(crate) fn run(
         Ok(code) => code,
         Err(error) => {
             eprintln!("bsx: {error}");
+            if error.is_exhausted() {
+                eprintln!(
+                    "Rerun the same sync command when the endpoint is available. Previously checkpointed paths keep their progress."
+                );
+            }
             error.exit_code()
         }
     }
@@ -102,15 +107,15 @@ fn resolve_pair(config: &Config, local: &str, remote: &str) -> ClientResult<Pair
     let local_client = local_profile.connect()?;
     let remote_client = remote_profile.connect()?;
     let local_id = local_profile.identity(
-        local_client
-            .capabilities()?
+        brains_client::retry::RetryPolicy::default()
+            .run(|| local_client.capabilities())?
             .vault
             .as_deref()
             .unwrap_or("default"),
     )?;
     let remote_id = remote_profile.identity(
-        remote_client
-            .capabilities()?
+        brains_client::retry::RetryPolicy::default()
+            .run(|| remote_client.capabilities())?
             .vault
             .as_deref()
             .unwrap_or("default"),
@@ -183,10 +188,10 @@ fn synchronize(
     if let Some(failure) = &report.failure {
         let progress = match failure.stage {
             SyncFailureStage::Reconcile => {
-                "this path may be partially written; earlier completed paths were checkpointed"
+                "completed paths were checkpointed. This path may already have a committed revision on either endpoint. Rerun the same sync command to compare both HEADs and finish the path"
             }
             SyncFailureStage::Checkpoint => {
-                "file changes may already be committed; this path's checkpoint was not saved; fix local state storage before retrying"
+                "file changes may already be committed. This path’s checkpoint was not saved. Fix local state storage and rerun the same sync command"
             }
         };
         eprintln!(
@@ -297,6 +302,7 @@ fn invalid(message: &str) -> ClientError {
         code: Some("INVALID_ARGUMENT".into()),
         message: message.to_owned(),
         current_revision: None,
+        retry_after: None,
     }
 }
 

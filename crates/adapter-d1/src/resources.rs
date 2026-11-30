@@ -260,19 +260,27 @@ impl UsageStore for D1UsageStore {
     }
 
     fn usage(&self) -> BoxFuture<'_, DomainResult<Vec<BudgetUsage>>> {
-        Box::pin(SendFuture::new(query_rows(
-            &self.db,
-            &self.accounting,
-            "resource usage",
-            "SELECT key,meter,rule,unit,evidence,consumed,reserved,limit_value AS \"limit\",reset_at FROM resource_usage WHERE reset_at IS NULL OR reset_at>unixepoch() OR reserved>0 ORDER BY rule",
-            &[],
-        )))
+        self.usage_including(&[])
+    }
+
+    fn usage_including<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, DomainResult<Vec<BudgetUsage>>> {
+        Box::pin(SendFuture::new(async move {
+            let keys =
+                serde_json::to_string(keys).map_err(|e| DomainError::Internal(e.to_string()))?;
+            query_rows(&self.db,&self.accounting,"resource usage",
+                "SELECT key,meter,rule,unit,evidence,consumed,reserved,limit_value AS \"limit\",reset_at FROM resource_usage WHERE reset_at IS NULL OR reset_at>unixepoch() OR reserved>0 OR key IN (SELECT value FROM json_each(?1)) ORDER BY rule",
+                &[JsValue::from_str(&keys)]).await
+        }))
     }
 }
 
 impl D1UsageStore {
     async fn exhausted(&self, charges: &[BudgetCharge]) -> DomainResult<()> {
-        let usage = self.usage().await?;
+        let keys = charges.iter().map(|c| c.key.clone()).collect::<Vec<_>>();
+        let usage = self.usage_including(&keys).await?;
         for charge in charges {
             if charge.block_unknown
                 && (charge.evidence == UsageEvidence::Unknown

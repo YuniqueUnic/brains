@@ -17,6 +17,11 @@ pub fn resolve(
     path: &str,
     resolution: Resolution<'_>,
 ) -> ClientResult<()> {
+    let adapters = [first, second]
+        .map(|endpoint| crate::retry::RetryingEndpoint::new(endpoint, Default::default()));
+    let [first, second] = adapters
+        .each_ref()
+        .map(|endpoint| endpoint as &dyn FileEndpoint);
     let endpoints = [first, second];
     let heads = [head_map(first)?, head_map(second)?];
     let current = [heads[0].get(path).cloned(), heads[1].get(path).cloned()];

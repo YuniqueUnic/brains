@@ -59,6 +59,7 @@ pub(crate) fn put(
                 code: Some("INVALID_ARGUMENT".into()),
                 message: "use either --create or --if-revision, not both".into(),
                 current_revision: None,
+                retry_after: None,
             });
         }
         (false, None) => {
@@ -68,6 +69,7 @@ pub(crate) fn put(
                 message: "pass --create or --if-revision <REV>; refusing an unconditional write"
                     .into(),
                 current_revision: None,
+                retry_after: None,
             });
         }
     };

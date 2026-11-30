@@ -60,92 +60,8 @@ struct DimensionControl {
     @optional uint64 minimum;
     @optional uint64 maximum;
 };
-struct ResourceDescriptor { string service; string kind; };
-struct ResourceMeasure { string metric; string unit; };
-struct ResourceScope { string kind; };
-struct ResourceWindow {
-    string kind;
-    @optional uint64 size;
-    @optional string unit;
-    @optional string timezone;
-    @optional string ref;
-};
-struct ResourceLimit { string kind; @optional double value; };
-struct ResourcePolicy {
-    @optional double fraction;
-    @optional double maximum;
-    @optional string when_exhausted;
-    @optional string when_charge_unknown;
-};
-struct ResourceRule {
-    string id;
-    ResourceDescriptor resource;
-    ResourceMeasure measure;
-    ResourceScope scope;
-    ResourceWindow window;
-    ResourceLimit limit;
-    @optional ResourcePolicy policy;
-    @optional string source;
-    @optional double effective_limit;
-    string enforcement;
-};
-struct ResourceUsage {
-    string key;
-    string meter;
-    string rule;
-    string unit;
-    string evidence;
-    double consumed;
-    double reserved;
-    double limit;
-    @optional int64 reset_at;
-    @optional int64 observed_at;
-    @optional int64 expires_at;
-    @optional string source;
-};
-struct ResourceCapability { string profile_id; string reviewed_at; string coverage; };
-struct AdmissionState {
-    string state;
-    @optional string reason;
-    @optional string rule;
-    @optional double limit;
-    @optional double consumed;
-    @optional double reserved;
-    @optional double remaining;
-    @optional int64 reset_at;
-};
-struct ResourcePolicyDefaults {
-    @optional double fraction;
-    @optional string when_exhausted;
-    @optional string when_charge_unknown;
-};
-struct ResourceBillingCycle {
-    string id;
-    @optional int64 start;
-    @optional int64 end;
-};
-struct ResourceSettingsSummary {
-    string revision;
-    boolean enforced;
-    string source;
-    ResourcePolicyDefaults policy;
-    sequence<ResourceBillingCycle> billing_cycles;
-};
-struct ResourceRuleUpdate { string id; ResourceLimit limit; ResourcePolicy policy; };
-struct ResourceSettingsInput {
-    string expected_revision;
-    boolean enforced;
-    ResourcePolicyDefaults policy;
-    sequence<ResourceRuleUpdate> rules;
-    sequence<ResourceBillingCycle> billing_cycles;
-};
-struct ResourceReport {
-    ResourceSettingsSummary settings;
-    ResourceCapability profile;
-    sequence<ResourceRule> rules;
-    sequence<ResourceUsage> usage;
-    sequence<string> limitations;
-};
+#include "resources.idl"
+
 struct ConversionInput { string path; @optional string to; };
 struct ConversionResult {
     string companion_path;
@@ -311,42 +227,7 @@ struct Revision {
     @optional ContentRef content;
 };
 
-// Lossless, administrative archive records (ordinary Revision omits keys).
-struct ArchiveContent {
-    string key;
-    string sha256;
-    int64 size;
-    string media_type;
-    boolean executable;
-};
-// HTTP optionals omit absent fields; storage/archive files keep their own encoding.
-struct ArchiveRevision {
-    uint64 schema_version;
-    string revision;
-    string path;
-    int64 generation;
-    @optional string parent;
-    string action;
-    string actor;
-    string operation_id;
-    string created_at;
-    @optional string restores_revision;
-    @optional CopiedFrom copied_from;
-    @optional ArchiveContent content;
-};
-struct ArchiveHead {
-    uint64 schema_version;
-    string path;
-    string revision;
-    int64 generation;
-    string state;
-    string updated_at;
-};
-struct ArchivePublished {
-    ArchiveHead head;
-    string index_state;
-};
-struct ArchiveBlobStored { boolean stored; };
+#include "archive-types.idl"
 
 struct HistoryPage {
     sequence<Revision> items;

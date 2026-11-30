@@ -130,10 +130,10 @@ async fn released_provider_reservation_never_refunds_bookkeeping() {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     budget.profile.context.billing_cycles.insert(
         "ai_search".into(),
-        Some(UsageWindow {
+        Some(BillingCycle::Fixed(FixedPeriod {
             start: now - 60,
-            end: Some(now + 3600),
-        }),
+            end: now + 3600,
+        })),
     );
     budget.debit("workers", "requests", 1.0).await.unwrap();
     let reservation = budget
@@ -176,10 +176,10 @@ async fn reservation_rechecks_newly_measured_cost_before_provider_dispatch() {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     budget.profile.context.billing_cycles.insert(
         "ai_search".into(),
-        Some(UsageWindow {
+        Some(BillingCycle::Fixed(FixedPeriod {
             start: now - 60,
-            end: Some(now + 3600),
-        }),
+            end: now + 3600,
+        })),
     );
     assert!(matches!(
         budget

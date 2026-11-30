@@ -5,6 +5,7 @@ use brains_ports::resources::{ResourceSettingsStore, UsageStore};
 use std::{collections::BTreeSet, sync::Arc};
 
 pub struct ResourceControl {
+    pub account: String,
     pub settings: ResourceSettings,
     pub source: &'static str,
     pub usage: Arc<dyn UsageStore>,
@@ -16,6 +17,7 @@ pub struct ResourceControl {
 impl ResourceControl {
     pub async fn load(
         deployed: Option<ResourceProfile>,
+        account: String,
         store: Arc<dyn ResourceSettingsStore>,
         usage: Arc<dyn UsageStore>,
     ) -> DomainResult<Self> {
@@ -47,6 +49,7 @@ impl ResourceControl {
             }
         };
         Ok(Self {
+            account,
             settings,
             source,
             usage,
@@ -56,12 +59,8 @@ impl ResourceControl {
         })
     }
 
-    pub fn with_snapshot(
-        mut self,
-        snapshot: ProviderSnapshot,
-        account: &str,
-    ) -> DomainResult<Self> {
-        if snapshot.account != account {
+    pub fn with_snapshot(mut self, snapshot: ProviderSnapshot) -> DomainResult<Self> {
+        if snapshot.account != self.account {
             return Err(DomainError::InvalidArgument(
                 "observation account does not match deployment".into(),
             ));
@@ -69,7 +68,7 @@ impl ResourceControl {
         let now = time::OffsetDateTime::now_utc();
         let mut keys = BTreeSet::new();
         for observation in snapshot.observations {
-            let Some(usage) = observation.usage(&self.settings.profile, account, now)? else {
+            let Some(usage) = observation.usage(&self.settings.profile, &self.account, now)? else {
                 continue;
             };
             if !keys.insert(usage.key.clone()) {
@@ -122,35 +121,20 @@ impl ResourceControl {
                     "unknown or duplicate billing cycle".into(),
                 ));
             }
-            let value = match (cycle.start, cycle.end) {
-                (None, None) => None,
-                (Some(start), Some(end)) if end > start => Some(UsageWindow {
-                    start,
-                    end: Some(end),
-                }),
-                _ => {
-                    return Err(DomainError::InvalidArgument(
-                        "billing period needs a start before its end".into(),
-                    ));
-                }
-            };
-            if profile
-                .context
-                .billing_cycles
-                .get(&cycle.id)
-                .and_then(Option::as_ref)
-                != value.as_ref()
-            {
+            let value = cycle.cycle()?;
+            let previous = profile.context.billing_cycles[&cycle.id].as_ref();
+            if previous != value.as_ref() {
                 let rules = profile.rules.iter().filter(|rule| {
                     matches!(&rule.window, Window::BillingCycle { r#ref } if r#ref == &cycle.id)
                 }).map(|rule| rule.id.clone()).collect::<Vec<_>>();
-                if let Some(end) = self.usage.latest_period_end(&rules).await?
-                    && value.as_ref().is_none_or(|window| window.start < end)
-                {
-                    return Err(DomainError::InvalidArgument("This billing period already has recorded usage. Keep its dates or enter the next non-overlapping period.".into()));
-                }
+                let end = self.usage.latest_period_end(&rules).await?;
+                profile.context.update_cycle(
+                    cycle.id,
+                    value,
+                    end,
+                    time::OffsetDateTime::now_utc(),
+                )?;
             }
-            profile.context.billing_cycles.insert(cycle.id, value);
         }
         let raw =
             serde_json::to_string(&profile).map_err(|e| DomainError::Internal(e.to_string()))?;
@@ -168,7 +152,7 @@ impl ResourceControl {
                         service,
                         metric,
                         0.0,
-                        "configuration-validation",
+                        &self.account,
                         UsageEvidence::Exact,
                         time::OffsetDateTime::now_utc(),
                     )

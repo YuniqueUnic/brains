@@ -10,6 +10,7 @@ pub(crate) fn show(client: &dyn Library, scope: &str) -> ClientResult<i32> {
         code: Some(e.code().into()),
         message: e.to_string(),
         current_revision: None,
+        retry_after: None,
     })?;
     // The store listing reads HEAD alone. This distinguishes a new scope from
     // a live checkpoint whose revision or blob cannot be read.
@@ -81,6 +82,7 @@ pub(crate) fn update(
         code: Some(e.code().into()),
         message: e.to_string(),
         current_revision: None,
+        retry_after: None,
     })?;
     let body = match from {
         Some(file) => std::fs::read(file).map_err(|e| ClientError::transport(e.to_string()))?,
@@ -129,6 +131,7 @@ pub(crate) fn update(
                     message: "checkpoint update needs --if-revision <rev> (from `checkpoint show`) or --create"
                         .into(),
                     current_revision: None,
+                    retry_after: None,
                 });
             }
         }

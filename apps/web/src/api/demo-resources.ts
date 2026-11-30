@@ -4,6 +4,8 @@ import { ApiError } from "./client";
 import {
   effectiveBudget,
   validResourceNumbers,
+  billingWindow,
+  validBillingPeriods,
   type ResourceInput,
   type ResourceReport,
 } from "../lib/resource-policy";
@@ -46,7 +48,9 @@ const baseRules: brains.ResourceRule[] = catalog.rules.map((rule) => ({
       : "platform-catalog",
 }));
 
-function initial(): ResourceInput {
+type DemoSettings = ResourceInput & { carriedEnds?: Record<string, number> };
+
+function initial(): DemoSettings {
   return {
     expected_revision: "demo-default",
     enforced: true,
@@ -63,18 +67,18 @@ function initial(): ResourceInput {
     })),
   };
 }
-function read(): ResourceInput {
+function read(): DemoSettings {
   const raw = localStorage.getItem(KEY);
   if (raw) {
     try {
-      return JSON.parse(raw) as ResourceInput;
+      return JSON.parse(raw) as DemoSettings;
     } catch {
       localStorage.removeItem(KEY);
     }
   }
   return initial();
 }
-function report(state: ResourceInput): ResourceReport {
+function report(state: DemoSettings): ResourceReport {
   const rules = baseRules.map((base) => {
     const rule = {
       ...base,
@@ -117,7 +121,10 @@ function report(state: ResourceInput): ResourceReport {
                   now.getUTCDate() + 1,
                 ) / 1000,
               )
-            : end,
+            : Math.max(
+                state.carriedEnds?.[rule.window.ref ?? ""] ?? 0,
+                billingWindow(state.billing_cycles.find((c) => c.id === rule.window.ref), now.getTime() / 1000)?.end ?? 0,
+              ) || undefined,
       })),
     limitations: [
       "Illustrative usage only; this demo does not consume or administer a Cloudflare account.",
@@ -154,48 +161,38 @@ export async function updateDemoResources(
       );
     ids.add(update.id);
   }
+  const now = Date.now() / 1000;
+  if (!validBillingPeriods(input, now)) {
+    throw new ApiError(
+      400, "INVALID_ARGUMENT",
+      "Set a monthly billing day or both dates for the current R2 billing period.",
+    );
+  }
+  const carriedEnds = { ...current.carriedEnds };
   for (const cycle of input.billing_cycles) {
-    if (
-      (cycle.start == null) !== (cycle.end == null) ||
-      (cycle.start != null && cycle.end != null && cycle.start >= cycle.end)
-    )
-      throw new ApiError(
-        400,
-        "INVALID_ARGUMENT",
-        "Billing periods need a start before their end.",
-      );
-    const old = current.billing_cycles.find((item) => item.id === cycle.id);
+    const saved = current.billing_cycles.find((item) => item.id === cycle.id);
+    const old = billingWindow(saved, now);
+    const next = billingWindow(cycle, now);
     const measured = baseRules.some(
       (rule) => rule.window.ref === cycle.id && simulatedUse[rule.id] > 0,
     );
-    if (
-      old?.end != null &&
-      measured &&
-      (old.start !== cycle.start || old.end !== cycle.end) &&
-      (cycle.start == null || cycle.start < old.end)
-    )
+    if (saved?.start != null && old && cycle.anchor_day != null && next && old.start <= now && next.start < old.end) {
+      const cutoff = billingWindow(cycle, old.end - 1)?.end;
+      if (measured && cutoff) carriedEnds[cycle.id] = Math.max(carriedEnds[cycle.id] ?? 0, cutoff);
+      continue;
+    }
+    const crossesCarry = saved?.anchor_day !== cycle.anchor_day &&
+      carriedEnds[cycle.id] > (next?.start ?? 0);
+    const overlapsUsage = old && measured &&
+      (old.start !== next?.start || old.end !== next?.end) && (!next || next.start < old.end);
+    if (crossesCarry || overlapsUsage) {
       throw new ApiError(
-        400,
-        "INVALID_ARGUMENT",
-        "This billing period already has recorded usage. Keep its dates or enter the next non-overlapping period.",
+        400, "INVALID_ARGUMENT",
+        "This billing period already has recorded usage. Keep its schedule or choose a renewal day after the recorded period ends.",
       );
+    }
   }
-  if (input.enforced) {
-    const r2 = input.billing_cycles.find((cycle) => cycle.id === "r2");
-    const seconds = Math.floor(Date.now() / 1000);
-    if (
-      r2?.start == null ||
-      r2.end == null ||
-      r2.start > seconds ||
-      r2.end <= seconds
-    )
-      throw new ApiError(
-        400,
-        "INVALID_ARGUMENT",
-        "Set the current R2 billing period before enabling budgets.",
-      );
-  }
-  const next = { ...input, expected_revision: crypto.randomUUID() };
+  const next = { ...input, carriedEnds, expected_revision: crypto.randomUUID() };
   localStorage.setItem(KEY, JSON.stringify(next));
   return report(next);
 }

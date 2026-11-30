@@ -53,6 +53,8 @@ pub fn export_working_tree(
     output: &std::path::Path,
     vault: &str,
 ) -> ClientResult<String> {
+    let adapter = crate::retry::RetryingEndpoint::new(client, Default::default());
+    let client: &dyn FileEndpoint = &adapter;
     publish_directory(output, |staging| {
         let manifest = export_into_staging(client, staging, vault, now_rfc3339())?;
         Ok(serde_json::json!({"output": output, "files": manifest.entries.len(), "tombstones": manifest.tombstones.len()}).to_string())
@@ -202,6 +204,7 @@ pub(crate) fn check_portability(paths: &[String]) -> ClientResult<()> {
                 code: Some("INVALID_FORMAT".into()),
                 message: format!("path `{path}` is not portable: {reason}"),
                 current_revision: None,
+                retry_after: None,
             })?;
             let original = parts[..=index].join("/");
             let folded = unicase::UniCase::new(&original).to_folded_case();
@@ -236,6 +239,7 @@ fn collide(a: &str, b: &str) -> ClientError {
         code: Some("INVALID_FORMAT".into()),
         message: format!("path collision on export: `{a}` vs `{b}`"),
         current_revision: None,
+        retry_after: None,
     }
 }
 

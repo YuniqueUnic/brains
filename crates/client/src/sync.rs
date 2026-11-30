@@ -181,6 +181,11 @@ pub fn synchronize(
     dry_run: bool,
     mut checkpoint: impl FnMut(&SyncState) -> ClientResult<()>,
 ) -> ClientResult<SyncReport> {
+    let adapters = [first, second]
+        .map(|endpoint| crate::retry::RetryingEndpoint::new(endpoint, Default::default()));
+    let [first, second] = adapters
+        .each_ref()
+        .map(|endpoint| endpoint as &dyn FileEndpoint);
     let endpoints = [first, second];
     let heads = [head_map(first)?, head_map(second)?];
     let mut paths = BTreeSet::new();
@@ -257,25 +262,42 @@ fn reconcile_path(
     base: Option<&PairSnapshot>,
     dry_run: bool,
 ) -> ClientResult<Reconciled> {
-    let Some(base) = base else {
-        return first_sync(endpoints, path, current, dry_run);
+    let result = match base {
+        Some(base) => {
+            let changed = [
+                !same_head(current[0].as_ref(), base.sides[0].as_ref())?,
+                !same_head(current[1].as_ref(), base.sides[1].as_ref())?,
+            ];
+            match changed {
+                [false, false] => return Ok(reconciled(None, Disposition::Unchanged)),
+                [true, false] => one_sided(endpoints, path, &current, base, 0, dry_run)?,
+                [false, true] => one_sided(endpoints, path, &current, base, 1, dry_run)?,
+                [true, true] => both_sides(endpoints, path, &current, base, dry_run)?,
+            }
+        }
+        None => first_sync(endpoints, path, &current, dry_run)?,
     };
-    let changed = [
-        !same_head(current[0].as_ref(), base.sides[0].as_ref())?,
-        !same_head(current[1].as_ref(), base.sides[1].as_ref())?,
-    ];
-    match changed {
-        [false, false] => Ok(reconciled(None, Disposition::Unchanged)),
-        [true, false] => one_sided(endpoints, path, current, base, 0, dry_run),
-        [false, true] => one_sided(endpoints, path, current, base, 1, dry_run),
-        [true, true] => both_sides(endpoints, path, current, base, dry_run),
+    // Adopted HEADs can originate from a write interrupted before indexing.
+    // New mutation replies already confirmed their own index state.
+    if !dry_run && let Some(pair) = &result.pair {
+        for (index, entry) in current.iter().enumerate() {
+            if let Some(entry) = entry
+                && pair.sides[index]
+                    .as_ref()
+                    .is_some_and(|s| s.revision == entry.revision)
+                && !same_head(Some(entry), base.and_then(|p| p.sides[index].as_ref()))?
+            {
+                endpoints[index].confirm_projection(entry)?;
+            }
+        }
     }
+    Ok(result)
 }
 
 fn first_sync(
     endpoints: [&dyn FileEndpoint; 2],
     path: &str,
-    current: [Option<Entry>; 2],
+    current: &[Option<Entry>; 2],
     dry_run: bool,
 ) -> ClientResult<Reconciled> {
     match (&current[0], &current[1]) {
@@ -350,7 +372,7 @@ fn first_sync(
 fn one_sided(
     endpoints: [&dyn FileEndpoint; 2],
     path: &str,
-    current: [Option<Entry>; 2],
+    current: &[Option<Entry>; 2],
     base: &PairSnapshot,
     source: usize,
     dry_run: bool,
@@ -503,7 +525,7 @@ fn snapshot_mutation(
     media_type: Option<&str>,
     executable: bool,
 ) -> ClientResult<Snapshot> {
-    if result.index_state != "ready" {
+    if result.index_state != brains_application::IndexState::Ready.as_str() {
         return Err(ClientError {
             status: 503,
             code: Some("INDEX_PENDING".into()),
@@ -512,6 +534,7 @@ fn snapshot_mutation(
                 result.entry.path, result.index_state
             ),
             current_revision: Some(result.entry.revision.clone()),
+            retry_after: None,
         });
     }
     Ok(Snapshot {
@@ -578,10 +601,5 @@ fn conflicted(reason: ConflictReason) -> Reconciled {
 }
 
 fn invalid(message: &str) -> ClientError {
-    ClientError {
-        status: 422,
-        code: Some("SYNC_STATE_INVALID".into()),
-        message: message.to_owned(),
-        current_revision: None,
-    }
+    ClientError::invalid("SYNC_STATE_INVALID", message)
 }

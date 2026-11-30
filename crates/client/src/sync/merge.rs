@@ -14,7 +14,7 @@ use super::{
 pub(super) fn both_sides(
     endpoints: [&dyn FileEndpoint; 2],
     path: &str,
-    current: [Option<Entry>; 2],
+    current: &[Option<Entry>; 2],
     base: &PairSnapshot,
     dry_run: bool,
 ) -> ClientResult<Reconciled> {

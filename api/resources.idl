@@ -1,0 +1,88 @@
+struct ResourceDescriptor { string service; string kind; };
+struct ResourceMeasure { string metric; string unit; };
+struct ResourceScope { string kind; };
+struct ResourceWindow {
+    string kind;
+    @optional uint64 size;
+    @optional string unit;
+    @optional string timezone;
+    @optional string ref;
+};
+struct ResourceLimit { string kind; @optional double value; };
+struct ResourcePolicy {
+    @optional double fraction;
+    @optional double maximum;
+    @optional string when_exhausted;
+    @optional string when_charge_unknown;
+};
+struct ResourceRule {
+    string id;
+    ResourceDescriptor resource;
+    ResourceMeasure measure;
+    ResourceScope scope;
+    ResourceWindow window;
+    ResourceLimit limit;
+    @optional ResourcePolicy policy;
+    @optional string source;
+    @optional double effective_limit;
+    string enforcement;
+};
+struct ResourceUsage {
+    string key;
+    string meter;
+    string rule;
+    string unit;
+    string evidence;
+    double consumed;
+    double reserved;
+    double limit;
+    @optional int64 reset_at;
+    @optional int64 observed_at;
+    @optional int64 expires_at;
+    @optional string source;
+};
+struct ResourceCapability { string profile_id; string reviewed_at; string coverage; };
+struct AdmissionState {
+    string state;
+    @optional string reason;
+    @optional string rule;
+    @optional double limit;
+    @optional double consumed;
+    @optional double reserved;
+    @optional double remaining;
+    @optional int64 reset_at;
+};
+struct ResourcePolicyDefaults {
+    @optional double fraction;
+    @optional string when_exhausted;
+    @optional string when_charge_unknown;
+};
+struct ResourceBillingCycle {
+    string id;
+    // Monthly UTC renewal day, mutually exclusive with fixed start/end.
+    @optional uint8 anchor_day;
+    @optional int64 start;
+    @optional int64 end;
+};
+struct ResourceSettingsSummary {
+    string revision;
+    boolean enforced;
+    string source;
+    ResourcePolicyDefaults policy;
+    sequence<ResourceBillingCycle> billing_cycles;
+};
+struct ResourceRuleUpdate { string id; ResourceLimit limit; ResourcePolicy policy; };
+struct ResourceSettingsInput {
+    string expected_revision;
+    boolean enforced;
+    ResourcePolicyDefaults policy;
+    sequence<ResourceRuleUpdate> rules;
+    sequence<ResourceBillingCycle> billing_cycles;
+};
+struct ResourceReport {
+    ResourceSettingsSummary settings;
+    ResourceCapability profile;
+    sequence<ResourceRule> rules;
+    sequence<ResourceUsage> usage;
+    sequence<string> limitations;
+};

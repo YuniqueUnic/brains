@@ -19,10 +19,10 @@ async fn closing_cost_requires_both_exact_window_keys() {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     budget.profile.context.billing_cycles.insert(
         "new-d1-window".into(),
-        Some(UsageWindow {
+        Some(BillingCycle::Fixed(FixedPeriod {
             start: now - 1,
-            end: Some(now + 3600),
-        }),
+            end: now + 3600,
+        })),
     );
     for rule in &mut budget.profile.rules {
         if rule.resource.service == "d1"

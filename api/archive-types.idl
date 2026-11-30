@@ -1,0 +1,36 @@
+// Lossless, administrative archive records (ordinary Revision omits keys).
+struct ArchiveContent {
+    string key;
+    string sha256;
+    int64 size;
+    string media_type;
+    boolean executable;
+};
+// HTTP optionals omit absent fields; storage/archive files keep their own encoding.
+struct ArchiveRevision {
+    uint64 schema_version;
+    string revision;
+    string path;
+    int64 generation;
+    @optional string parent;
+    string action;
+    string actor;
+    string operation_id;
+    string created_at;
+    @optional string restores_revision;
+    @optional CopiedFrom copied_from;
+    @optional ArchiveContent content;
+};
+struct ArchiveHead {
+    uint64 schema_version;
+    string path;
+    string revision;
+    int64 generation;
+    string state;
+    string updated_at;
+};
+struct ArchivePublished {
+    ArchiveHead head;
+    string index_state;
+};
+struct ArchiveBlobStored { boolean stored; };

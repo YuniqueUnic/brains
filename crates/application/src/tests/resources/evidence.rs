@@ -247,10 +247,10 @@ async fn expired_zero_row_guards_do_not_prevent_consuming_a_valid_provider_reser
     let at = time::OffsetDateTime::now_utc().unix_timestamp();
     budget.profile.context.billing_cycles.insert(
         "ai_search".into(),
-        Some(UsageWindow {
+        Some(BillingCycle::Fixed(FixedPeriod {
             start: at - 3600,
-            end: Some(at + 3600),
-        }),
+            end: at + 3600,
+        })),
     );
     let mut reservation = budget
         .reserve("ai_search", "semantic_queries", 1.0, UsageEvidence::Bounded)

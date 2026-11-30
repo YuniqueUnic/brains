@@ -27,12 +27,7 @@ fn io(error: std::io::Error) -> ClientError {
 }
 
 fn invalid(message: &str) -> ClientError {
-    ClientError {
-        status: 422,
-        code: Some("OKF_INVALID".into()),
-        message: message.to_owned(),
-        current_revision: None,
-    }
+    ClientError::invalid("OKF_INVALID", message)
 }
 
 /// One concept entry of a directory index (OKF §8).
@@ -249,6 +244,7 @@ pub fn rebuild_scope_index(
                     code: Some("REVISION_CONFLICT".into()),
                     message: format!("{path} exists at revision {rev}; pass --if-revision"),
                     current_revision: Some(rev),
+                    retry_after: None,
                 });
             }
         },

@@ -118,6 +118,7 @@ pub(crate) fn import_url_command(
                 code: Some("INVALID_ARGUMENT".into()),
                 message: "custom network flags require the native URL-import feature".into(),
                 current_revision: None,
+                retry_after: None,
             });
         }
         let result = client.import_public_url(url, path)?;

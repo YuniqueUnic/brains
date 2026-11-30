@@ -6,7 +6,7 @@
 mod security;
 mod services;
 
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use brains_adapter_d1::D1Index;
 use brains_adapter_r2::R2ContentStore;
@@ -124,10 +124,7 @@ async fn build_state(
         if let Some(budget) = &vault.resources
             && let Err(accounting) = budget.flush_accounting().await
         {
-            return Err(Box::new(plain_error(
-                503,
-                &format!("resource accounting: {}", accounting.code()),
-            )));
+            worker::console_error!("Accounting after setup failure: {}", accounting.code());
         }
         return Err(Box::new(plain_error(500, &error.to_string())));
     }
@@ -197,14 +194,12 @@ fn worker_semantics(env: &Env) -> brains_domain::SemanticCapability {
 
 #[worker::event(fetch)]
 async fn fetch(req: HttpRequest, env: Env, ctx: Context) -> Result<FetchResponse, worker::Error> {
-    let ctx = Rc::new(ctx);
-    let driver = ctx.clone();
     let (send, receive) = futures::channel::oneshot::channel();
     // Own execution and receipt acknowledgement independently of the response
     // consumer. Disconnecting it never replays an operation or interrupts its
     // commit/acknowledgement boundary while waitUntil remains alive.
     ctx.wait_until(async move {
-        let result = serve(req, env, driver).await;
+        let result = serve(req, env).await;
         let _ = send.send(result);
     });
     receive
@@ -212,11 +207,7 @@ async fn fetch(req: HttpRequest, env: Env, ctx: Context) -> Result<FetchResponse
         .map_err(|_| worker::Error::RustError("request execution was terminated".into()))?
 }
 
-async fn serve(
-    req: HttpRequest,
-    env: Env,
-    ctx: Rc<Context>,
-) -> Result<FetchResponse, worker::Error> {
+async fn serve(req: HttpRequest, env: Env) -> Result<FetchResponse, worker::Error> {
     let path = req.uri().path().to_owned();
     // /api, /api/* and /healthz are answered by the shared axum router
     // (healthz lives there too); anything else belongs to Static Assets.
@@ -279,6 +270,7 @@ async fn serve(
     };
     // Administration stays available to repair exhausted budgets. Its requests
     // are observed; self-service security retains authentication and CSRF.
+    let head_request = req.method() == axum::http::Method::HEAD;
     let security_action = matches!(
         path.as_str(),
         "/api/v1/session" | "/api/v1/session/revoke" | "/api/v1/token/rotate"
@@ -296,52 +288,11 @@ async fn serve(
             budget.debit("workers", "requests", 1.0).await
         }
     {
-        if let Err(accounting_error) = budget.flush_accounting().await {
-            return Ok(plain_error(
-                503,
-                &format!("resource accounting: {}", accounting_error.code()),
-            ));
+        if let Err(accounting) = budget.flush_accounting().await {
+            worker::console_error!("Accounting after rejected request: {}", accounting.code());
         }
-        let status = if matches!(error, brains_domain::DomainError::QuotaExceeded { .. }) {
-            429
-        } else {
-            503
-        };
-        if req.method() == axum::http::Method::HEAD {
-            return Ok((
-                axum::http::StatusCode::from_u16(status).expect("valid status"),
-                [("X-Brain-Error-Code", error.code())],
-            )
-                .into_response());
-        }
-        let mut detail = serde_json::json!({"code":error.code(),"message":error.to_string(),"request_id":brains_domain::HexId::generate().as_str()});
-        if let brains_domain::DomainError::QuotaExceeded { rule, reset_at } = &error {
-            detail["resource_rule"] = serde_json::json!(rule);
-            detail["reset_at"] = serde_json::json!(reset_at);
-        }
-        let body = serde_json::json!({"error":detail});
-        return Ok((
-            axum::http::StatusCode::from_u16(status).expect("valid status"),
-            axum::Json(body),
-        )
-            .into_response());
+        return Ok(resource_error(error, head_request));
     }
-    let mutated = matches!(
-        (req.method().as_str(), path.as_str()),
-        ("PUT" | "PATCH" | "DELETE", "/api/v1/file")
-            | ("DELETE", "/api/v1/trash")
-            | (
-                "POST",
-                "/api/v1/restore"
-                    | "/api/v1/copy"
-                    | "/api/v1/move"
-                    | "/api/v1/files/convert"
-                    | "/api/v1/files/import/url"
-                    | "/api/v1/maintenance/reindex"
-                    | "/api/v1/maintenance/archive/head"
-            )
-    );
-    let semantic = state.vault.semantic.clone();
     let budget = state.vault.resources.clone();
     let mut router = brains_api_http::routes::build_router(state);
     // `Router::call` is infallible: it resolves to the §11.3 error mapping
@@ -350,23 +301,27 @@ async fn serve(
     if let Some(budget) = &budget
         && let Err(error) = budget.flush_accounting().await
     {
-        return Ok(plain_error(
-            503,
-            &format!("resource accounting: {}", error.code()),
-        ));
+        return Ok(resource_error(error, head_request));
     }
-    let response = response?;
-    if let Some(semantic) = semantic.filter(|_| mutated && response.status().is_success()) {
-        ctx.wait_until(async move {
-            let _ = semantic.reconcile(semantic.background_work(), 1).await;
-            if let Some(budget) = budget
-                && let Err(error) = budget.flush_accounting().await
-            {
-                worker::console_error!("Background resource accounting failed: {}", error.code());
-            }
-        });
+    Ok(response?)
+}
+
+fn resource_error(error: brains_domain::DomainError, head: bool) -> FetchResponse {
+    let status = match &error {
+        brains_domain::DomainError::QuotaExceeded { .. } => {
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        }
+        _ => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+    };
+    if head {
+        return (status, [("X-Brain-Error-Code", error.code())]).into_response();
     }
-    Ok(response)
+    let mut detail = serde_json::json!({"code":error.code(),"message":error.to_string(),"request_id":brains_domain::HexId::generate().as_str()});
+    if let brains_domain::DomainError::QuotaExceeded { rule, reset_at } = &error {
+        detail["resource_rule"] = serde_json::json!(rule);
+        detail["reset_at"] = serde_json::json!(reset_at);
+    }
+    (status, axum::Json(serde_json::json!({"error":detail}))).into_response()
 }
 
 #[worker::event(scheduled)]
@@ -379,16 +334,21 @@ async fn scheduled(_event: worker::ScheduledEvent, env: Env, _ctx: worker::Sched
     }
     let accounting = Arc::new(brains_adapter_d1::D1Accounting::default());
     let Ok(security) = load_security(&env, accounting.clone()).await else {
+        worker::console_error!("Scheduled reconciliation could not load security settings");
         return;
     };
-    if let Ok(state) = build_state(&env, security, Vec::new(), accounting).await {
-        if let Some(semantic) = &state.vault.semantic {
-            let _ = semantic.reconcile(semantic.background_work(), 1).await;
-        }
-        if let Some(budget) = &state.vault.resources
-            && let Err(error) = budget.flush_accounting().await
-        {
-            worker::console_error!("Scheduled resource accounting failed: {}", error.code());
-        }
+    let Ok(state) = build_state(&env, security, Vec::new(), accounting).await else {
+        worker::console_error!("Scheduled reconciliation could not load the vault");
+        return;
+    };
+    if let Some(semantic) = &state.vault.semantic
+        && let Err(error) = semantic.reconcile(semantic.background_work(), 1).await
+    {
+        worker::console_error!("Scheduled reconciliation failed: {}", error.code());
+    }
+    if let Some(budget) = &state.vault.resources
+        && let Err(error) = budget.flush_accounting().await
+    {
+        worker::console_error!("Scheduled resource accounting failed: {}", error.code());
     }
 }
