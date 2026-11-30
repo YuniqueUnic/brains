@@ -108,11 +108,29 @@ pub fn live_referrers(client: &dyn Library, path: &str) -> ClientResult<planner:
 fn remaining_backlinks(
     client: &dyn Library,
     moves: &[&planner::FileMove],
+    mut reviewed: BTreeMap<String, planner::ReviewedLinks>,
 ) -> ClientResult<BTreeMap<String, planner::Backlinks>> {
     let paths: Vec<_> = moves
         .iter()
         .flat_map(|m| [m.source.as_str(), m.target.as_str()])
         .collect();
     let files = Catalog::load(client, false)?.notes(client, &paths, &[])?;
-    Ok(planner::remaining_backlinks(&files, moves)?)
+    let reader = crate::retry::RetryingEndpoint::new(client, RetryPolicy::default());
+    let markdown: std::collections::BTreeSet<_> = files
+        .iter()
+        .filter(|f| matches!(f.content, planner::Content::Markdown { .. }))
+        .map(|f| f.path.as_str())
+        .collect();
+    for m in moves {
+        if markdown.contains(m.target.as_str()) && !reviewed.contains_key(&m.target) {
+            use crate::endpoint::FileEndpoint;
+            let bytes = reader.revision_bytes(&m.source, m.base_revision.as_str())?;
+            let original = std::str::from_utf8(&bytes).unwrap_or_default();
+            reviewed.insert(
+                m.target.clone(),
+                planner::ReviewedLinks::between(original, original)?,
+            );
+        }
+    }
+    Ok(planner::remaining_backlinks(&files, moves, &reviewed)?)
 }

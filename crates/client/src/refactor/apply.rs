@@ -306,6 +306,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
     }
     let reader = RetryingEndpoint::new(client, retry);
     let mut notes = Vec::new();
+    let mut reviewed_links = BTreeMap::new();
     for r in &review.rewrites {
         let (path, revision) = plan.input(r)?;
         let note = match reader.revision_bytes(path, revision.as_str()) {
@@ -313,9 +314,22 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
                 let source = std::str::from_utf8(&bytes).map_err(|_| {
                     ClientError::invalid("INVALID_PLAN", "reviewed revision is not UTF-8 Markdown")
                 })?;
+                let result = r.apply(source)?;
+                if matches!(
+                    plan,
+                    Plan::Move {
+                        update_links: true,
+                        ..
+                    }
+                ) {
+                    reviewed_links.insert(
+                        r.path.clone(),
+                        super::planner::ReviewedLinks::between(source, &result)?,
+                    );
+                }
                 Ok(Prepared {
                     rewrite: r,
-                    result: r.apply(source)?,
+                    result,
                     dependencies: plan.dependencies(r, source)?,
                 })
             }
@@ -389,7 +403,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
             .filter(|m| completed.get(m.source.as_str()) == Some(&true))
             .collect();
         if !committed.is_empty() {
-            match remaining_backlinks(client, &committed) {
+            match remaining_backlinks(client, &committed, reviewed_links) {
                 Ok(refs) => report.remaining_backlinks = refs,
                 Err(e) => report.verification_error = Some(Outcome::failed(e.into())),
             }

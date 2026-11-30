@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PLAN_VERSION: u32 = 1;
-pub use references::{Backlinks, referrers, remaining_backlinks};
+pub use references::{Backlinks, ReviewedLinks, referrers, remaining_backlinks};
 pub use resume::{NextStep, Receipt};
 pub use rewrite::{Edit, Rewrite, RewriteBase, Warning, WarningKind};
 

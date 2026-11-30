@@ -413,6 +413,28 @@ def exercise_late_links_and_concurrent_replay(cli, profile, root):
     ] == {"dest.md": {"projects/late.md": [1]}}
     assert call("cat", "projects/ref.md") == b"[original](../dest.md)"
 
+    # A rewritten spelling can resolve to an unrelated note in the previous directory.
+    for path in ("src/x/b.md", "src/src/x/b.md", "dest/b.md"):
+        create(path, "# Fragment")
+    create("src/x/a.md", "# A\n[B](b.md#fragment)\n")
+    _, moved = save_review(cli, profile, root, "mv", "src/x/a.md", "dest/a.md")
+    assert not json.loads(call("mv", "--plan", moved, "--json"))["remaining_backlinks"]
+    reviewed = b"# A\n[B](../src/x/b.md#fragment)\n"
+    assert call("cat", "dest/a.md") == reviewed
+    cli.put(profile, "dest/a.md", b"Later paragraph.\n" + reviewed + b"[stale](/src/x/a.md)\n")
+    assert json.loads(call("mv", "--plan", moved, "--json", expected=7))["remaining_backlinks"] == {
+        "src/x/a.md": {"dest/a.md": [4]}
+    }
+
+    # Exercise the inverse relocation with both same-named files present again.
+    create("inverse/dest/a.md", "[B](../src/x/b.md#fragment)\n")
+    create("inverse/dest/b.md", "# Unrelated")
+    create("inverse/src/x/b.md", "# Fragment")
+    assert not json.loads(call(
+        "mv", "inverse/dest/a.md", "inverse/src/x/a.md", "--json"
+    ))["remaining_backlinks"]
+    assert call("cat", "inverse/src/x/a.md") == b"[B](b.md#fragment)\n"
+
     create("team-topic.md", "topic")
     create("metadata.md", "---\nlinks:\n  Related: ./team-topic.md\n---\nBody")
     blocked = json.loads(call("rm", "team-topic.md", "--json", expected=5))
