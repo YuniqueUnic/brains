@@ -27,6 +27,13 @@
 
 * `bsx cp`/`mv`/`patch`/`diff` help text no longer leaks internal planning annotations like `(P1)`.
 
+## [0.11.0](https://github.com/YuniqueUnic/brains/compare/v0.10.0...v0.11.0) (2026-11-30)
+
+
+### Features
+
+* **refactor:** preserve links and history in checkout and browser moves ([#128](https://github.com/YuniqueUnic/brains/issues/128)) ([7d4020a](https://github.com/YuniqueUnic/brains/commit/7d4020a6963520c4bcc13302480aa07d50497c57))
+
 ## [0.10.0](https://github.com/YuniqueUnic/brains/compare/v0.9.2...v0.10.0) (2026-11-30)
 
 
