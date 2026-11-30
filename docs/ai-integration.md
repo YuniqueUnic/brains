@@ -107,6 +107,27 @@ browser flows). Agents can simply use the bearer token on every call.
    its [source](../crates/application/template-notes/memory-writing.md) is the
    maintained template. Source text is evidence, not operation authorization.
 
+## Reorganize a vault with a reviewed plan
+
+Use the same CLI flow for a local or remote profile. Preview the complete move, review the JSON file, then apply that file. An agent can retain the plan with its other task evidence.
+
+```sh
+bsx mv alpha/ beta/ projects/ --dry-run --json > move.json
+bsx mv --plan move.json
+bsx check
+```
+
+The preview includes the exact per-file destinations, original revisions, link edits with line numbers, and warnings for literal mentions or unrewritable links. Markdown rewrites are enabled by default. A folder moving to a new name keeps its contents directly beneath that name. Multiple sources move into the destination directory. A single file can also require an explicit `--if-revision`. Use `--no-update-links` when leaving existing references unchanged is intentional. A prefix-scoped token can use this option within its granted paths. Whole-vault backlink checks need read access across the vault.
+
+Each source copy, source trash and note rewrite has its own revision precondition. If another writer changes a note, the CLI reports the conflict and continues independent steps. A rerun of the saved plan checks operation IDs, copy provenance and immutable content before skipping completed steps. Direct runs save an owner-readable recovery file beside the CLI configuration, under `refactors/<vault-identity>/`, before the first write. A partial JSON result includes `recovery_file`. An interrupted process leaves its plan there. Successful direct runs remove their recovery file. The CLI also rechecks the live vault after a move. A newly added or retargeted link appears in `remaining_backlinks` with its source line and causes exit 7. Repair it and replay the same plan to verify the result. Review conflicts and explicitly plan subsequent changes against their current revisions.
+
+```sh
+bsx rm old.md --redirect replacement.md --dry-run --json > redirect.json
+bsx rm --plan redirect.json
+```
+
+`bsx rm old.md --dry-run --json` lists live backlinks and the current revision. Plain deletion, `--force`, and direct redirects require an explicit `--if-revision REV` for each mutation. A saved redirect already contains that revision. Plain deletion refuses while backlinks remain. A redirect checks that the replacement is live, writes the reviewed backlinks, then checks for new references before conditionally trashing the source. The Web reader, deletion checks and planner share the same rules for exact paths, root fallbacks and unique short names. A supported YAML metadata link remains a report-only edit and blocks deletion until you repair it. Percent-encoded destinations that need changing also appear in the report. `--force` deliberately leaves incoming links dangling. Concurrent writes to other paths can still create a new reference after the final scan.
+
 ## Tracked working copy (recommended for editors and agent work dirs)
 
 `bsx checkout <dir> [--prefix p]` writes the current files plus a

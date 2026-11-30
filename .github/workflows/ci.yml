@@ -110,6 +110,13 @@ jobs:
       - name: Typecheck e2e suite
         run: pnpm --dir tests/e2e exec tsc --noEmit
 
+      - name: Upload the verified planner module for Node-side browser tests
+        uses: actions/upload-artifact@v7
+        with:
+          name: planner-wasm
+          path: sdk/planner/generated/planner_bg.wasm
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v7
         with:
           name: web-dist
@@ -276,6 +283,10 @@ jobs:
         run: bash tests/http-sdk/run.sh
       - name: Standalone CLI and native server handoff
         run: python3 tests/local-workflows.py
+      - uses: actions/download-artifact@v8
+        with:
+          name: planner-wasm
+          path: sdk/planner/generated
       - name: Install Playwright browser
         run: pnpm --dir tests/e2e exec playwright install --with-deps chromium
       - name: Run screenplay E2E
@@ -384,6 +395,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: planner-wasm
+          path: sdk/planner/generated
       - name: Install Playwright browser
         run: pnpm --dir tests/e2e exec playwright install --with-deps chromium
       - name: Run screenplay E2E against an isolated Worker

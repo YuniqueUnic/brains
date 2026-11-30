@@ -1,8 +1,8 @@
 //! Command-line contract and dispatch for the `bsx` binary.
 
+pub(crate) mod refactor;
 use crate::commands;
 use crate::config::Config;
-use brains_client::TransferKind;
 use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -114,12 +114,8 @@ enum Command {
         #[arg(long)]
         operation_id: Option<String>,
     },
-    /// Soft-delete a file (tombstone revision).
-    Rm {
-        path: String,
-        #[arg(long)]
-        if_revision: String,
-    },
+    /// Trash a note after checking its live backlinks; optionally redirect them first.
+    Rm(refactor::RemoveArgs),
     /// Walk the reachable history of a path.
     History {
         path: String,
@@ -199,13 +195,8 @@ enum Command {
         #[arg(long)]
         if_revision: String,
     },
-    /// Move a file: copy create-only, then conditionally trash.
-    Mv {
-        source: String,
-        target: String,
-        #[arg(long)]
-        if_revision: String,
-    },
+    /// Move or rename files and folders and update their Markdown links.
+    Mv(refactor::MoveArgs),
     /// Unified diff between two revisions.
     Diff {
         path: String,
@@ -600,7 +591,7 @@ pub(crate) fn run() -> i32 {
             content_type,
             operation_id,
         ),
-        Command::Rm { path, if_revision } => commands::files::rm(client, &path, &if_revision),
+        Command::Rm(args) => commands::refactor::remove(client, &connection, args),
         Command::History { path, json } => commands::files::history(client, &path, json),
         Command::Show {
             path,
@@ -643,12 +634,8 @@ pub(crate) fn run() -> i32 {
             source,
             target,
             if_revision,
-        } => commands::files::transfer(client, TransferKind::Copy, &source, &target, &if_revision),
-        Command::Mv {
-            source,
-            target,
-            if_revision,
-        } => commands::files::transfer(client, TransferKind::Move, &source, &target, &if_revision),
+        } => commands::files::copy(client, &source, &target, &if_revision),
+        Command::Mv(args) => commands::refactor::move_files(client, &connection, args),
         Command::Diff { path, from, to } => commands::files::diff(client, &path, &from, &to),
         Command::Reindex { all_pages, limit } => {
             commands::system::reindex(client, all_pages, limit)

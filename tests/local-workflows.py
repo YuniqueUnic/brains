@@ -13,7 +13,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
-import time
 import unittest
 
 from cli_support import CLI_BIN, SERVER_BIN, Cli, REPO, exercise_repeated_relations, native_server
@@ -111,7 +110,9 @@ class LocalWorkflows(unittest.TestCase):
                     deleted = "docs/memory-writing.md"
                     for path, body in [("README.md", old), (edited, old + b" "), (wrong_path, old), (deleted, b"retired")]:
                         cli(profile, "put", path, "--create", data=body)
-                    cli(profile, "rm", deleted, "--if-revision", cli.stat(profile, deleted)["revision"])
+                    # The historical guides link to this victim; exercise both the refusal and the intentional tombstone.
+                    self.assertTrue(json.loads(cli(profile, "rm", deleted, "--json", expected=5))["backlinks"])
+                    cli(profile, "rm", deleted, "--force", "--if-revision", cli.stat(profile, deleted)["revision"])
                     def heads():
                         return {x["path"]: x["revision"] for x in self.rows(profile, "ls", "--deleted", "--json")}
                     baseline = heads()
@@ -433,34 +434,24 @@ class LocalWorkflows(unittest.TestCase):
         cli("local", "seed")
         self.assertIn(b"0 seeded", cli("local", "seed"))
 
-    def test_remote_partial_move_keeps_partial_exit_contract(self):
-        """Given the declared 409 transfer response, report partial completion (exit 7)."""
-        class PartialTransfer(BaseHTTPRequestHandler):
-            def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
-                payload = json.dumps({"copied": True, "source_trashed": False,
-                    "partial": True, "operation_id": "a" * 64,
-                    "target_revision": "b" * 64, "source_revision": None,
-                    "error": {"code": "PRECONDITION_FAILED", "message": "source changed",
-                              "request_id": "contract"}}).encode()
-                self.send_response(409)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+    def test_given_saved_folder_moves_when_applying_and_resuming_only_reviewed_revisions_change(self):
+        from refactor_workflow import exercise_folder_moves_redirects_and_copy_recovery
+        exercise_folder_moves_redirects_and_copy_recovery(self.cli, "local", self.root)
+        with native_server(self.root, self.root / "move-server", "reviewed") as (url, token):
+            self.cli.remote("remote", url, token)
+            exercise_folder_moves_redirects_and_copy_recovery(self.cli, "remote", self.root, (url, token))
 
-            def log_message(self, *_args):
-                pass
+    def test_late_backlinks_shadowed_targets_and_concurrent_replay(self):
+        from refactor_workflow import exercise_late_links_and_concurrent_replay
+        exercise_late_links_and_concurrent_replay(self.cli, "local", self.root)
+        with native_server(self.root, self.root / "late-server", "late") as (url, token):
+            self.cli.remote("remote", url, token)
+            exercise_late_links_and_concurrent_replay(self.cli, "remote", self.root)
 
-        with ThreadingHTTPServer(("127.0.0.1", 0), PartialTransfer) as server:
-            thread = threading.Thread(target=server.serve_forever)
-            thread.start()
-            try:
-                self.cli.remote("partial", f"http://127.0.0.1:{server.server_port}", "fixture")
-                self.cli("partial", "mv", "source.md", "target.md", "--if-revision", "a" * 64, expected=7)
-            finally:
-                server.shutdown()
-                thread.join()
+    def test_http_partial_move_and_killed_cli_resume_without_duplicate_copies(self):
+        """A real copy followed by a 409 or process interruption resumes without copying twice."""
+        from refactor_workflow import exercise_refactor_recovery
+        exercise_refactor_recovery(self.root)
 
 
 if __name__ == "__main__":

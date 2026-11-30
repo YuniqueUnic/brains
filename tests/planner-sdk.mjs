@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { initializePlanner, planRefactor, applyRewrite } from "../sdk/planner/index.ts";
+import { initializePlanner, planRefactor, applyRewrite, vaultReferenceIndex } from "../sdk/planner/index.ts";
 
 const fixture = (file) => readFile(new URL(`../crates/planner/src/tests/fixtures/${file}`, import.meta.url), "utf8").then(JSON.parse);
 const { request, snapshots } = await fixture("folder.json");
@@ -21,3 +21,12 @@ for (const rewrite of reviewed.review.rewrites) {
 }
 await assert.rejects(planRefactor({ ...request, action: { kind: "move", sources: ["alpha/"], destination: "alpha/subfolder/" } }, snapshots));
 console.log("The WebAssembly SDK reproduced the native folder plan and rejected stale bytes and self-moves.");
+
+
+const references = vaultReferenceIndex(["notes/readme.md","archive/My note.md","help/topic.md","archive/dup.md","work/dup.md"]);
+assert.equal(references.resolve("notes/readme.md","My%20note#Heading"), "archive/My note.md");
+assert.equal(references.resolve("notes/readme.md","help/topic.md"), "help/topic.md");
+assert.equal(references.resolve("notes/readme.md","topic"), "help/topic.md");
+assert.equal(references.resolve("notes/readme.md","dup"), undefined);
+assert.equal(references.resolve("notes/readme.md","bad%xx"), undefined);
+references.free();

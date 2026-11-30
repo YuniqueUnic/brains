@@ -47,3 +47,28 @@ pub fn next_rewrite(
         &target,
     )?)?)
 }
+
+/// A file-list snapshot shared by every link rendered in a Markdown surface.
+#[wasm_bindgen]
+pub struct VaultReferences {
+    files: std::collections::BTreeSet<String>,
+}
+
+#[wasm_bindgen]
+impl VaultReferences {
+    #[wasm_bindgen(constructor)]
+    pub fn new(paths: &str) -> Result<VaultReferences, JsError> {
+        Ok(Self {
+            files: serde_json::from_str(paths)?,
+        })
+    }
+    pub fn resolve(&self, source: &str, target: &str) -> Option<String> {
+        let source = brains_domain::VaultPath::new(if source.is_empty() {
+            "index.md"
+        } else {
+            source
+        })
+        .ok()?;
+        brains_format::markdown::reader_target(&self.files, &source, target).map(str::to_owned)
+    }
+}

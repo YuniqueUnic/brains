@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+percent-encoding.workspace = true
 brains-domain.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true

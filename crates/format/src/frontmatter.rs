@@ -59,6 +59,8 @@ pub struct Frontmatter {
     pub type_: Option<String>,
     pub title: Option<String>,
     pub tags: Vec<String>,
+    /// Explicit link destinations rendered by the Web metadata panel.
+    pub links: Vec<String>,
     pub okf_version: Option<String>,
     pub generated_by: Option<String>,
     pub generated_at: Option<String>,
@@ -159,6 +161,27 @@ pub fn parse(yaml: &str) -> Frontmatter {
         match key.as_str() {
             "type" => fm.type_ = text_value(&value),
             "title" => fm.title = text_value(&value),
+            "links" => {
+                let mut accept = |v: &Value| {
+                    if let Some(path) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        fm.links.push(path.into());
+                    }
+                };
+                match &value {
+                    Value::String(_) => accept(&value),
+                    Value::Array(items) => {
+                        for item in items {
+                            accept(item.get("url").unwrap_or(item));
+                        }
+                    }
+                    Value::Object(map) => {
+                        for item in map.values() {
+                            accept(item);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             "okf_version" => fm.okf_version = text_value(&value),
             "description" => fm.description = text_value(&value),
             "status" => match text_value(&value).as_deref().and_then(NoteStatus::parse) {
@@ -215,8 +238,6 @@ pub fn parse(yaml: &str) -> Frontmatter {
                     .warnings
                     .push("`check.ignore` must be a list of rule names".into()),
             },
-            // Display-only property: read from the document, never indexed.
-            "links" => {}
             other => fm.warnings.push(format!("ignored unknown key `{other}`")),
         }
     }

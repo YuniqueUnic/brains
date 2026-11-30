@@ -1,7 +1,7 @@
 use crate::syntax;
 use crate::{Content, FileMove, Inventory, RedirectSource, digest, invalid};
 use brains_domain::{DomainResult, HexId, VaultPath};
-use brains_format::markdown::{LinkKind, has_uri_scheme, resolve_target};
+use brains_format::markdown::{LinkKind, has_uri_scheme, reader_target, resolve_target};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -178,7 +178,8 @@ fn relative(from: &VaultPath, to: &str) -> String {
 }
 
 struct Destinations<'a> {
-    files: &'a Inventory<'a>,
+    before: BTreeSet<&'a str>,
+    after: BTreeSet<&'a str>,
     moved: BTreeMap<&'a str, &'a str>,
     redirect: Option<&'a RedirectSource>,
     literals: Vec<String>,
@@ -264,18 +265,11 @@ impl<'a> Note<'a> {
         let changed_location = self.source != self.target;
         let path = decoded.split('#').next().unwrap_or(decoded);
         let affected = |path: &str| {
-            let Some(old) = resolve_target(&self.source, path) else {
-                return false;
-            };
-            old.kind == LinkKind::Internal
-                && map
-                    .files
-                    .get(old.target.as_str())
-                    .is_some_and(|f| f.content != Content::Trashed)
-                && (map.target(&old.target) != old.target
+            reader_target(&map.before, &self.source, path).is_some_and(|old| {
+                map.target(old) != old
                     || changed_location
-                        && resolve_target(&self.target, path)
-                            .is_none_or(|r| r.target != old.target))
+                        && reader_target(&map.after, &self.target, path) != Some(old)
+            })
         };
         if has_uri_scheme(decoded) || decoded.starts_with("//") {
             let candidate = format!("./{path}");
@@ -285,34 +279,29 @@ impl<'a> Note<'a> {
             }
             return;
         }
-        let Some(old) = resolve_target(&self.source, decoded) else {
-            return;
-        };
-        if old.kind != LinkKind::Internal {
-            return;
-        }
-        let new_target = map.target(&old.target);
         if path.contains(['%', '?']) {
             let possible = path.split_once('?').map_or(path, |(p, _)| p);
-            let unescaped = percent_encoding::percent_decode_str(possible).decode_utf8();
-            if affected(path) || unescaped.is_ok_and(|p| affected(&p)) {
+            if affected(possible) {
                 self.warn(at, WarningKind::EncodedDestination, decoded);
             }
             return;
         }
-        if !map
-            .files
-            .get(old.target.as_str())
-            .is_some_and(|f| f.content != Content::Trashed)
-        {
+        let Some(old) = reader_target(&map.before, &self.source, decoded) else {
             if changed_location || map.relevant(path) {
                 self.warn(at, WarningKind::UnresolvedDestination, decoded);
             }
             return;
+        };
+        let new_target = map.target(old);
+        if reader_target(&map.after, &self.target, decoded) == Some(new_target)
+            && resolve_target(&self.source, decoded)
+                .is_none_or(|r| r.target != old || r.target == new_target && !changed_location)
+        {
+            return;
         }
-        if resolve_target(&self.target, decoded).is_some_and(|current| {
-            current.kind == LinkKind::Internal && current.target == new_target
-        }) {
+        if resolve_target(&self.target, decoded)
+            .is_some_and(|r| r.kind == LinkKind::Internal && r.target == new_target)
+        {
             return;
         }
         if let Some(kind) = report_only {
@@ -337,7 +326,12 @@ impl<'a> Note<'a> {
         } else {
             relative(&self.target, new_target)
         };
-        if has_uri_scheme(&new_path) || path.starts_with("./") && !new_path.starts_with("../") {
+        if has_uri_scheme(&new_path)
+            || path.starts_with("./") && !new_path.starts_with("../")
+            || !new_path.starts_with(['.', '/'])
+                && reader_target(&map.before, &self.target, &new_path)
+                    .is_some_and(|old| old != new_target)
+        {
             new_path = format!("./{new_path}");
         }
         // Check canonical resolution before choosing Markdown syntax for this path.
@@ -485,8 +479,22 @@ pub(super) fn inspect<'a>(
 ) -> DomainResult<(Vec<Rewrite>, Vec<Warning>)> {
     patterns.sort();
     patterns.dedup();
+    let before: BTreeSet<_> = files
+        .iter()
+        .filter(|(_, f)| f.content != Content::Trashed)
+        .map(|(&p, _)| p)
+        .collect();
+    let mut after = before.clone();
+    for m in moves {
+        after.remove(m.source.as_str());
+        after.insert(m.target.as_str());
+    }
+    if let Some(r) = redirect {
+        after.remove(r.source.as_str());
+    }
     let map = Destinations {
-        files,
+        before,
+        after,
         moved: moves
             .iter()
             .map(|m| (m.source.as_str(), m.target.as_str()))
@@ -525,6 +533,9 @@ pub(super) fn inspect<'a>(
                 )
             });
         }
+        syntax::metadata_links(text, |dest, at| {
+            note.link(&map, dest, None, at, Some(WarningKind::FrontmatterLink))
+        });
         note.mentions(&map.literals);
         if let Some((edits, result)) = note.verified_edits()? {
             rewrites.push(Rewrite {
