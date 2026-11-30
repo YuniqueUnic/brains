@@ -1,0 +1,71 @@
+{
+  "request": {
+    "vault": "default",
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "action": {
+      "kind": "move",
+      "sources": [
+        "alpha/",
+        "beta/"
+      ],
+      "destination": "projects/"
+    }
+  },
+  "snapshots": [
+    {
+      "path": "README.md",
+      "revision": "40027cce5fc11edfd8d6719e86e2b6d6",
+      "content": {
+        "kind": "markdown",
+        "text": "---\r\ntitle: alpha/README.md\r\n---\r\n# Index\r\n[A](/alpha/README.md#first \"Title\")\r\n[B][shared] and [again][shared]\r\n\r\n[shared]: beta/Note.md#_mixed \"Keep\"\r\n[![badge](alpha/logo.png)](beta/Note.md#heading)\r\n`alpha/` and [[alpha/README.md]]\r\n~~~md\r\n[not an actual link](alpha/README.md)\r\n~~~\r\n"
+      }
+    },
+    {
+      "path": "alpha/README.md",
+      "revision": "e961b3c3434011062d413ca2b8436ca5",
+      "content": {
+        "kind": "markdown",
+        "text": "# Alpha\n[Work](../work/topic.md#Exact \"Read\")\n[Sibling](../beta/Note.md)\n[Image](logo.png)\n[Remote](https://example.org/alpha/)\n"
+      }
+    },
+    {
+      "path": "alpha/logo.png",
+      "revision": "53110de0ee7fa46eaf66ee3206506306",
+      "content": {
+        "kind": "file"
+      }
+    },
+    {
+      "path": "beta/Note.md",
+      "revision": "1f6cd59f98cd9a12f6d788258a31ae05",
+      "content": {
+        "kind": "markdown",
+        "text": "# Heading\n## _mixed\n[Other](../alpha/README.md#top)\n"
+      }
+    },
+    {
+      "path": "gamma-project/one.md",
+      "revision": "a2bf0976dcff914f6c405d9b373ac1af",
+      "content": {
+        "kind": "markdown",
+        "text": "# One\n[Work](../work/topic.md)\n"
+      }
+    },
+    {
+      "path": "work/topic.md",
+      "revision": "ba9b4799099c09579cda6f544aeca50b",
+      "content": {
+        "kind": "markdown",
+        "text": "# Exact\n[Project](../alpha/README.md#top)\n"
+      }
+    },
+    {
+      "path": "misc.md",
+      "revision": "1985912b35620551ff914e34e67bf529",
+      "content": {
+        "kind": "markdown",
+        "text": "# Misc\n[Other](work/topic.md)\n"
+      }
+    }
+  ]
+}

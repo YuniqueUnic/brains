@@ -89,12 +89,12 @@ impl Markdown<'_> {
     }
 }
 
-fn resolve_target(source_path: &VaultPath, dest: &str) -> Option<ResolvedLink> {
+pub fn resolve_target(source_path: &VaultPath, dest: &str) -> Option<ResolvedLink> {
     let dest = dest.trim();
     if dest.is_empty() || dest.starts_with('#') {
         return None;
     }
-    if has_scheme(dest) {
+    if has_uri_scheme(dest) || dest.starts_with("//") {
         return Some(ResolvedLink {
             target: dest.to_owned(),
             kind: LinkKind::External,
@@ -156,15 +156,14 @@ fn resolve_target(source_path: &VaultPath, dest: &str) -> Option<ResolvedLink> {
     }
 }
 
-fn has_scheme(dest: &str) -> bool {
-    let Some((scheme, rest)) = dest.split_once(':') else {
-        return false;
-    };
-    !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        && (rest.starts_with("//") || scheme.eq_ignore_ascii_case("mailto"))
+/// URI schemes start with an ASCII letter, followed by letters, digits, plus, minus or dot.
+pub fn has_uri_scheme(dest: &str) -> bool {
+    dest.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+    })
 }
 
 /// Title precedence: frontmatter `title`, else the first ATX heading in the

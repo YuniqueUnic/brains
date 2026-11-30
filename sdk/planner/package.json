@@ -1,0 +1,6 @@
+{
+  "name": "@brains/refactor-planner",
+  "version": "0.9.1",
+  "private": true,
+  "type": "module"
+}

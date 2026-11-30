@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+brains-planner.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 xidl-rust-axum = { workspace = true, features = ["client"] }

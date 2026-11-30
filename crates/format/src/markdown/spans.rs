@@ -26,6 +26,11 @@ pub enum SpanKind<'a> {
         destination: Cow<'a, str>,
         destination_range: Option<Range<usize>>,
     },
+    /// Image destinations use the same byte ranges, including reference definitions.
+    Image {
+        destination: Cow<'a, str>,
+        destination_range: Option<Range<usize>>,
+    },
 }
 
 struct OpenLink<'a> {
@@ -55,7 +60,7 @@ impl<'a> Markdown<'a> {
         let mut quote_depth = 0;
         while let Some((event, range)) = events.next() {
             if let Some(link) = links.last_mut()
-                && !matches!(event, Event::End(TagEnd::Link))
+                && !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
             {
                 link.label_end = range.end;
             }
@@ -104,12 +109,20 @@ impl<'a> Markdown<'a> {
                     line_start = false;
                     SpanKind::Footnote(id.into())
                 }
-                Event::Start(Tag::Link {
-                    link_type,
-                    dest_url,
-                    id,
-                    ..
-                }) => {
+                Event::Start(
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        id,
+                        ..
+                    }
+                    | Tag::Image {
+                        link_type,
+                        dest_url,
+                        id,
+                        ..
+                    },
+                ) => {
                     links.push(OpenLink {
                         kind: link_type,
                         destination: dest_url.into(),
@@ -121,7 +134,7 @@ impl<'a> Markdown<'a> {
                     });
                     continue;
                 }
-                Event::End(TagEnd::Link) => {
+                Event::End(end @ (TagEnd::Link | TagEnd::Image)) => {
                     let link = links.pop().expect("balanced Markdown link events");
                     let destination_range =
                         match link.kind {
@@ -161,9 +174,19 @@ impl<'a> Markdown<'a> {
                                 )
                             }),
                         };
-                    SpanKind::Link {
-                        destination: link.destination,
-                        destination_range,
+                    if let Some(parent) = links.last_mut() {
+                        parent.label_end = range.end;
+                    }
+                    if end == TagEnd::Image {
+                        SpanKind::Image {
+                            destination: link.destination,
+                            destination_range,
+                        }
+                    } else {
+                        SpanKind::Link {
+                            destination: link.destination,
+                            destination_range,
+                        }
                     }
                 }
                 _ => continue,

@@ -41,8 +41,8 @@ jobs:
         run: cargo test --workspace --all-features
       - name: Basic index tests
         run: cargo test -p brains-adapter-turso --no-default-features
-      - name: Worker wasm check
-        run: cargo check -p brains-worker --target wasm32-unknown-unknown
+      - name: Check Worker and shared planner on wasm
+        run: cargo check -p brains-worker -p brains-planner --target wasm32-unknown-unknown
         env:
           RUSTFLAGS: ${{ env.WASM_RUSTFLAGS }}
 
@@ -85,11 +85,18 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - name: Install the repository Rust toolchain and wasm target
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Check generated planner SDK glue
+        run: |
+          python3 scripts/build-planner-wasm.py --check
+          node --experimental-strip-types tests/planner-sdk.mjs
       - run: pnpm install --frozen-lockfile
       - name: Lint first-party JavaScript and TypeScript
         run: pnpm lint
       - name: Build web app
-        run: pnpm --dir apps/web build
+        run: pnpm --dir apps/web build:assets
       - name: Typecheck Cloudflare binding glue and MCP
         run: |
           pnpm worker:check
