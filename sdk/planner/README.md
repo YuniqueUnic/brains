@@ -13,8 +13,9 @@ const plan = await planRefactor({
   action: { kind: "move", sources: ["alpha/", "beta/"], destination: "projects/" }
 }, snapshots);
 
-for (const rewrite of plan.rewrites) {
-  const source = snapshots.find((file) => file.path === rewrite.path);
+for (const rewrite of plan.review.rewrites) {
+  const originalPath = rewrite.base.kind === "after_move" ? rewrite.base.source : rewrite.path;
+  const source = snapshots.find((file) => file.path === originalPath);
   if (source?.content.kind === "markdown") {
     const reviewedText = await applyRewrite(rewrite, source.content.text);
     console.log(rewrite.path, reviewedText);
@@ -22,9 +23,13 @@ for (const rewrite of plan.rewrites) {
 }
 ```
 
-Each edit identifies a Markdown destination by its one-based line, UTF-8 byte range, original spelling and replacement. Applying a rewrite verifies the complete input, destination ranges and output checksum. The caller owns file listing, revision preconditions, writes and reporting.
+A move records its resolved placement (`into` or `exact`) and each final target path. Save the plan before the first mutation. On resume, reload those bytes and use `nextMove(operationId, fileMove, sourceReceipt, targetHistory)` to select the next operation. Receipts start at the current HEAD and follow its immutable parents. If the target copy exists, the next step can trash the original source with its reviewed revision. If the source tombstone and reachable target copy match the same operation, the move is complete.
 
-From the repository root, run `python3 scripts/build-planner-wasm.py` with Python 3.11 or newer and the repository Rust toolchain. The script uses the wasm-bindgen CLI version pinned in Cargo.lock and creates the WebAssembly module alongside its JavaScript loader. Run `python3 scripts/build-planner-wasm.py --check` to check the generated bindings. The Web build runs this script automatically. A native example reads the same request and snapshots from standard input:
+A rewrite records the final path, the old and new spelling of each Markdown destination, and its UTF-8 byte range. An `original` rewrite uses the reviewed revision. An `after_move` rewrite uses the copy revision returned by its own move. `nextRewrite(operationId, rewrite, fileMoveOrNull, history)` returns this write precondition, a completed step, a requested parent receipt, or a conflict. `applyRewrite` verifies the destination ranges and complete output checksum before returning the text. Rust's `Rewrite::lines` derives line numbers from the original bytes for display.
+
+Setting `update_links: false` reports the resolved destinations that the move would break. YAML frontmatter stays byte-identical. Recognized Markdown links inside it are reported when affected, and literal old paths appear as mentions. A move rejects a destination alias that collides on a case-insensitive filesystem and requires a new directory for an explicit exact folder rename. Vault paths must already be in Unicode NFC form.
+
+From the repository root, run `python3 scripts/build-planner-wasm.py` with Python 3.11 or newer and the repository Rust toolchain. The script uses the wasm-bindgen CLI version pinned in Cargo.lock and creates the WebAssembly module alongside its JavaScript loader. Run `python3 scripts/build-planner-wasm.py --check` to check the generated bindings. The Web build reuses current output when the build inputs and generated files have the same fingerprint. Native consumers link an ordinary Rust library. The following native example reads the same request and snapshots from standard input.
 
 ```sh
 cargo run --locked -p brains-sdk --example review-move < crates/planner/src/tests/fixtures/folder.json

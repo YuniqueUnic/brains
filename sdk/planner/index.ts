@@ -1,4 +1,4 @@
-import init, { apply_rewrite, plan_refactor } from "./generated/planner.js";
+import init, { apply_rewrite, next_move, next_rewrite, plan_refactor } from "./generated/planner.js";
 
 export type Snapshot = {
   path: string;
@@ -12,19 +12,32 @@ export type Request = {
     | { kind: "move"; sources: string[]; destination: string; placement?: "auto" | "into" | "exact"; update_links?: boolean }
     | { kind: "redirect"; source: string; replacement: string };
 };
-export type Move = { source: string; target: string; base_revision: string };
-export type Edit = { start: number; end: number; line: number; before: string; after: string };
-export type Rewrite = { path: string; base_revision: string; base_sha256: string; result_sha256: string; edits: Edit[] };
-export type Warning = { path: string; line: number; kind: "mention" | "encoded_destination" | "unresolved_destination" | "unsupported_destination"; text: string };
-export type Plan = {
-  version: number;
-  vault: string;
-  operation_id: string;
-  moves: Move[];
-  redirect: { source: string; base_revision: string; replacement: string; replacement_revision: string } | null;
-  rewrites: Rewrite[];
-  warnings: Warning[];
+export type FileMove = { source: string; target: string; base_revision: string };
+export type Edit = { start: number; end: number; before: string; after: string };
+export type Rewrite = {
+  path: string;
+  base: { kind: "original"; revision: string } | { kind: "after_move"; source: string };
+  result_sha256: string;
+  edits: Edit[];
 };
+export type Warning = {
+  path: string; line: number;
+  kind: "mention" | "link_would_break" | "frontmatter_link" | "encoded_destination" | "unresolved_destination" | "unsupported_destination";
+  text: string;
+};
+export type Review = { version: number; vault: string; operation_id: string; rewrites: Rewrite[]; warnings: Warning[] };
+export type Plan =
+  | { kind: "move"; review: Review; placement: "exact" | "into"; moves: FileMove[] }
+  | { kind: "redirect"; review: Review; redirect: { source: string; base_revision: string; replacement: string; replacement_revision: string } };
+export type Receipt = {
+  path: string; revision: string; parent?: string | null; action: "copy" | "put" | "trash" | "restore";
+  operation_id?: string | null; copied_from?: {path: string; revision: string} | null; sha256?: string | null;
+};
+export type NextStep =
+  | {kind: "transfer" | "complete"}
+  | {kind: "trash_source" | "write"; if_revision: string}
+  | {kind: "read_parent"; revision: string}
+  | {kind: "conflict" | "copied_with_conflict"; reason: string};
 
 let ready: ReturnType<typeof init> | undefined;
 
@@ -44,4 +57,14 @@ export async function planRefactor(request: Request, snapshots: Snapshot[]): Pro
 export async function applyRewrite(rewrite: Rewrite, source: string): Promise<string> {
   await initializePlanner();
   return apply_rewrite(JSON.stringify(rewrite), source);
+}
+
+export async function nextMove(operation: string, step: FileMove, source: Receipt | null, history: Receipt[]): Promise<NextStep> {
+  await initializePlanner();
+  return JSON.parse(next_move(operation, JSON.stringify(step), JSON.stringify(source), JSON.stringify(history))) as NextStep;
+}
+
+export async function nextRewrite(operation: string, rewrite: Rewrite, moved: FileMove | null, history: Receipt[]): Promise<NextStep> {
+  await initializePlanner();
+  return JSON.parse(next_rewrite(operation, JSON.stringify(rewrite), JSON.stringify(moved), JSON.stringify(history))) as NextStep;
 }

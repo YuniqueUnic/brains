@@ -9,10 +9,14 @@ const wasm = await readFile(new URL("../sdk/planner/generated/planner_bg.wasm", 
 await initializePlanner(wasm);
 const reviewed = await planRefactor(request, snapshots);
 assert.deepEqual(reviewed, expected);
-for (const rewrite of reviewed.rewrites) {
-  const original = snapshots.find((s) => s.path === rewrite.path).content.text;
+for (const rewrite of reviewed.review.rewrites) {
+  const original = snapshots.find((s) => s.path === (rewrite.base.kind === "after_move" ? rewrite.base.source : rewrite.path)).content.text;
   const edited = await applyRewrite(rewrite, original);
-  assert.notEqual(edited, original);
+  const bytes = Buffer.from(original);
+  const expectedBytes = Buffer.concat(rewrite.edits.reduce((parts, edit, i) => [
+    ...parts, bytes.subarray(i ? rewrite.edits[i - 1].end : 0, edit.start), Buffer.from(edit.after),
+  ], []).concat(bytes.subarray(rewrite.edits.at(-1).end)));
+  assert.deepEqual(Buffer.from(edited), expectedBytes);
   await assert.rejects(applyRewrite(rewrite, original + "a later edit"));
 }
 await assert.rejects(planRefactor({ ...request, action: { kind: "move", sources: ["alpha/"], destination: "alpha/subfolder/" } }, snapshots));

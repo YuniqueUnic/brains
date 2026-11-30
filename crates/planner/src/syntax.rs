@@ -27,14 +27,6 @@ pub(crate) fn destinations(text: &str, mut visit: impl FnMut(&str, Option<Range<
     }
 }
 
-pub(crate) fn uri_scheme(raw: &str) -> bool {
-    raw.split_once(':').is_some_and(|(s, _)| {
-        s.starts_with(|c: char| c.is_ascii_alphabetic())
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
-    })
-}
-
 /// Locate the source spelling of the first decoded '#', including its escape or entity.
 pub(crate) fn fragment<'a>(raw: &'a str, decoded: &str) -> Option<&'a str> {
     if !decoded.contains('#') {

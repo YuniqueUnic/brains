@@ -1,4 +1,4 @@
-use crate::{Content, Inventory, Move, Placement, invalid};
+use crate::{Content, FileMove, Inventory, Placement, ResolvedPlacement, invalid};
 use brains_domain::{DomainResult, VaultPath, path::prefix_has};
 use std::collections::BTreeSet;
 
@@ -30,12 +30,18 @@ fn join(base: &str, child: &str) -> String {
     }
 }
 
+pub(super) struct Expansion {
+    pub moves: Vec<FileMove>,
+    pub placement: ResolvedPlacement,
+    pub patterns: Vec<String>,
+}
+
 pub(super) fn expand(
     files: &Inventory<'_>,
     operands: &[String],
     destination: &str,
     placement: Placement,
-) -> DomainResult<(Vec<Move>, Vec<String>)> {
+) -> DomainResult<Expansion> {
     if operands.is_empty() {
         return Err(invalid("select at least one move source"));
     }
@@ -71,6 +77,11 @@ pub(super) fn expand(
                 || (!roots[0].directory && destination.ends_with('/'))
         }
     };
+    if placement == Placement::Exact && roots[0].directory && existing_directory {
+        return Err(invalid(
+            "an exact folder destination must be a new directory",
+        ));
+    }
     if (into || roots.iter().any(|s| s.directory))
         && files
             .get(dest)
@@ -128,7 +139,7 @@ pub(super) fn expand(
                 parent = p;
             }
             patterns.push(path.to_owned());
-            moves.push(Move {
+            moves.push(FileMove {
                 source: path.to_owned(),
                 target,
                 base_revision: file.revision.clone(),
@@ -136,5 +147,44 @@ pub(super) fn expand(
         }
     }
     moves.sort_by(|a, b| a.source.cmp(&b.source));
-    Ok((moves, patterns))
+    check_portability(files, &moves)?;
+    Ok(Expansion {
+        moves,
+        patterns,
+        placement: if into {
+            ResolvedPlacement::Into
+        } else {
+            ResolvedPlacement::Exact
+        },
+    })
+}
+
+/// All vault paths are already NFC. Detect case-folded aliases, including implicit parent directories.
+fn check_portability(files: &Inventory<'_>, moves: &[FileMove]) -> DomainResult<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    use unicase::UniCase;
+    let sources: BTreeSet<_> = moves.iter().map(|m| m.source.as_str()).collect();
+    let mut observed = BTreeMap::<UniCase<&str>, &str>::new();
+    let mut record = |path, check| -> DomainResult<()> {
+        let mut parent = Some(path);
+        while let Some(part) = parent {
+            let first = observed.entry(UniCase::new(part)).or_insert(part);
+            if check && *first != part {
+                return Err(invalid(format!(
+                    "case-insensitive path collision: {part} and {first}"
+                )));
+            }
+            parent = part.rsplit_once('/').map(|(p, _)| p);
+        }
+        Ok(())
+    };
+    for (path, f) in files {
+        if f.content != Content::Trashed && !sources.contains(*path) {
+            record(*path, false)?;
+        }
+    }
+    for m in moves {
+        record(&m.target, true)?;
+    }
+    Ok(())
 }

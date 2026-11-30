@@ -1004,9 +1004,11 @@ dependencies = [
  "brains-domain",
  "brains-format",
  "hex",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2",
+ "unicase",
  "wasm-bindgen",
 ]
 

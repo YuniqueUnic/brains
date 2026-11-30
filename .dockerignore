@@ -22,6 +22,7 @@
 !sdk/planner/
 !sdk/planner/**
 sdk/planner/generated/*.wasm
+sdk/planner/generated/.build-signature
 !scripts/
 !scripts/build-planner-wasm.py
 !docker-artifacts/

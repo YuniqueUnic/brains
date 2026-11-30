@@ -3,6 +3,10 @@
 
 export function apply_rewrite(rewrite: string, text: string): string;
 
+export function next_move(operation: string, step: string, source: string, target: string): string;
+
+export function next_rewrite(operation: string, rewrite: string, moved: string, target: string): string;
+
 export function plan_refactor(request: string, snapshots: string): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -10,6 +14,8 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly apply_rewrite: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly next_move: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly next_rewrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly plan_refactor: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_export: (a: number, b: number) => number;

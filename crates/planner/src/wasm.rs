@@ -14,3 +14,36 @@ pub fn apply_rewrite(rewrite: &str, text: &str) -> Result<String, JsError> {
     let rewrite: Rewrite = serde_json::from_str(rewrite)?;
     Ok(rewrite.apply(text)?)
 }
+
+#[wasm_bindgen]
+pub fn next_move(
+    operation: &str,
+    step: &str,
+    source: &str,
+    target: &str,
+) -> Result<String, JsError> {
+    let step: crate::FileMove = serde_json::from_str(step)?;
+    let source: Option<crate::Receipt> = serde_json::from_str(source)?;
+    let target: Vec<crate::Receipt> = serde_json::from_str(target)?;
+    Ok(serde_json::to_string(&step.next(
+        &brains_domain::HexId::from_hex(operation)?,
+        source.as_ref(),
+        &target,
+    )?)?)
+}
+#[wasm_bindgen]
+pub fn next_rewrite(
+    operation: &str,
+    rewrite: &str,
+    moved: &str,
+    target: &str,
+) -> Result<String, JsError> {
+    let rewrite: crate::Rewrite = serde_json::from_str(rewrite)?;
+    let moved: Option<crate::FileMove> = serde_json::from_str(moved)?;
+    let target: Vec<crate::Receipt> = serde_json::from_str(target)?;
+    Ok(serde_json::to_string(&rewrite.next(
+        &brains_domain::HexId::from_hex(operation)?,
+        moved.as_ref(),
+        &target,
+    )?)?)
+}

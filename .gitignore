@@ -80,3 +80,5 @@ rustc-ice-*.txt
 
 # Built alongside the version-checked browser planner bindings.
 /sdk/planner/generated/*.wasm
+
+/sdk/planner/generated/.build-signature

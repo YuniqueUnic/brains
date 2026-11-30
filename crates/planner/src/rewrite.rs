@@ -1,7 +1,7 @@
 use crate::syntax;
-use crate::{Content, Inventory, Move, Redirect, digest, invalid};
+use crate::{Content, FileMove, Inventory, RedirectSource, digest, invalid};
 use brains_domain::{DomainResult, HexId, VaultPath};
-use brains_format::markdown::{LinkKind, resolve_target};
+use brains_format::markdown::{LinkKind, has_uri_scheme, resolve_target};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,35 +14,51 @@ pub struct Edit {
     /// UTF-8 byte offsets into the complete immutable revision.
     pub start: usize,
     pub end: usize,
-    pub line: usize,
     pub before: String,
     pub after: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RewriteBase {
+    Original {
+        revision: HexId,
+    },
+    /// Write at the final path only after this plan created it, using the copy's revision as the precondition.
+    AfterMove {
+        source: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Rewrite {
     pub path: String,
-    pub base_revision: HexId,
-    pub base_sha256: String,
+    pub base: RewriteBase,
     pub result_sha256: String,
     pub edits: Vec<Edit>,
 }
 
 impl Rewrite {
+    /// Derive the one-based source lines shown in a preview from the pinned UTF-8 bytes.
+    pub fn lines(&self, source: &str) -> Vec<usize> {
+        let starts = syntax::line_starts(source);
+        self.edits
+            .iter()
+            .map(|e| starts.partition_point(|&s| s <= e.start))
+            .collect()
+    }
     pub(super) fn validate(&self) -> DomainResult<()> {
-        for hash in [&self.base_sha256, &self.result_sha256] {
-            if hash.len() != 64 || !hash.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) {
-                return Err(invalid("invalid rewrite digest"));
-            }
+        let hash = &self.result_sha256;
+        if hash.len() != 64 || !hash.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) {
+            return Err(invalid("invalid rewrite digest"));
         }
-        if self.edits.is_empty() || self.base_sha256 == self.result_sha256 {
+        if self.edits.is_empty() {
             return Err(invalid("empty rewrite"));
         }
         let mut end = 0;
         for e in &self.edits {
-            if e.line == 0
-                || e.start < end
+            if e.start < end
                 || e.end <= e.start
                 || e.end - e.start != e.before.len()
                 || e.before == e.after
@@ -57,10 +73,6 @@ impl Rewrite {
     /// Apply exactly the byte ranges the reviewer saw, to the pinned input only.
     pub fn apply(&self, source: &str) -> DomainResult<String> {
         self.validate()?;
-        if digest(source.as_bytes()) != self.base_sha256 {
-            return Err(invalid(format!("base content changed for {}", self.path)));
-        }
-        let starts = syntax::line_starts(source);
         let spans = |text: &str| {
             let mut found = BTreeSet::new();
             syntax::destinations(text, |_, range, _| {
@@ -71,13 +83,12 @@ impl Rewrite {
             found
         };
         let original_spans = spans(source);
-        if self.edits.iter().any(|e| {
-            !original_spans.contains(&(e.start, e.end))
-                || starts.partition_point(|s| *s <= e.start) != e.line
-        }) {
-            return Err(invalid(
-                "edit does not identify a Markdown destination at the reviewed line",
-            ));
+        if self
+            .edits
+            .iter()
+            .any(|e| !original_spans.contains(&(e.start, e.end)))
+        {
+            return Err(invalid("edit does not identify a Markdown destination"));
         }
         let result = apply_edits(source, &self.edits)?;
         let result_spans = spans(&result);
@@ -132,6 +143,8 @@ fn apply_edits<'a>(
 #[serde(rename_all = "snake_case")]
 pub enum WarningKind {
     Mention,
+    LinkWouldBreak,
+    FrontmatterLink,
     EncodedDestination,
     UnresolvedDestination,
     UnsupportedDestination,
@@ -167,7 +180,7 @@ fn relative(from: &VaultPath, to: &str) -> String {
 struct Destinations<'a> {
     files: &'a Inventory<'a>,
     moved: BTreeMap<&'a str, &'a str>,
-    redirect: Option<&'a Redirect>,
+    redirect: Option<&'a RedirectSource>,
     literals: Vec<String>,
 }
 impl Destinations<'_> {
@@ -238,14 +251,38 @@ impl<'a> Note<'a> {
         decoded: &str,
         range: Option<Range<usize>>,
         at: usize,
-        rewrite: bool,
+        report_only: Option<WarningKind>,
     ) {
         if let Some(r) = &range
             && !self.links.insert((r.start, r.end))
         {
             return;
         }
-        if !rewrite || decoded.starts_with('#') || decoded.is_empty() {
+        if decoded.starts_with('#') || decoded.is_empty() {
+            return;
+        }
+        let changed_location = self.source != self.target;
+        let path = decoded.split('#').next().unwrap_or(decoded);
+        let affected = |path: &str| {
+            let Some(old) = resolve_target(&self.source, path) else {
+                return false;
+            };
+            old.kind == LinkKind::Internal
+                && map
+                    .files
+                    .get(old.target.as_str())
+                    .is_some_and(|f| f.content != Content::Trashed)
+                && (map.target(&old.target) != old.target
+                    || changed_location
+                        && resolve_target(&self.target, path)
+                            .is_none_or(|r| r.target != old.target))
+        };
+        if has_uri_scheme(decoded) || decoded.starts_with("//") {
+            let candidate = format!("./{path}");
+            let rooted = path.strip_prefix("//").map(|p| format!("/{p}"));
+            if affected(rooted.as_deref().unwrap_or(&candidate)) {
+                self.warn(at, WarningKind::UnsupportedDestination, decoded);
+            }
             return;
         }
         let Some(old) = resolve_target(&self.source, decoded) else {
@@ -254,19 +291,11 @@ impl<'a> Note<'a> {
         if old.kind != LinkKind::Internal {
             return;
         }
-        let changed_location = self.source != self.target;
         let new_target = map.target(&old.target);
-        if syntax::uri_scheme(decoded) || decoded.starts_with("//") {
-            if map.files.contains_key(old.target.as_str())
-                && (changed_location || new_target != old.target)
-            {
-                self.warn(at, WarningKind::UnsupportedDestination, decoded);
-            }
-            return;
-        }
-        let path = decoded.split('#').next().unwrap_or(decoded);
-        if path.contains('%') || path.contains('?') {
-            if changed_location || map.relevant(path) || !map.moved.is_empty() {
+        if path.contains(['%', '?']) {
+            let possible = path.split_once('?').map_or(path, |(p, _)| p);
+            let unescaped = percent_encoding::percent_decode_str(possible).decode_utf8();
+            if affected(path) || unescaped.is_ok_and(|p| affected(&p)) {
                 self.warn(at, WarningKind::EncodedDestination, decoded);
             }
             return;
@@ -284,6 +313,10 @@ impl<'a> Note<'a> {
         if resolve_target(&self.target, decoded).is_some_and(|current| {
             current.kind == LinkKind::Internal && current.target == new_target
         }) {
+            return;
+        }
+        if let Some(kind) = report_only {
+            self.warn(range.as_ref().map_or(at, |r| r.start), kind, decoded);
             return;
         }
         let Some(range) = range else {
@@ -304,7 +337,7 @@ impl<'a> Note<'a> {
         } else {
             relative(&self.target, new_target)
         };
-        if syntax::uri_scheme(&new_path) || path.starts_with("./") && !new_path.starts_with("../") {
+        if has_uri_scheme(&new_path) || path.starts_with("./") && !new_path.starts_with("../") {
             new_path = format!("./{new_path}");
         }
         // Check canonical resolution before choosing Markdown syntax for this path.
@@ -360,7 +393,6 @@ impl<'a> Note<'a> {
                     edit: Edit {
                         start: range.start,
                         end: range.end,
-                        line: self.line(range.start),
                         before: raw.into(),
                         after,
                     },
@@ -446,8 +478,8 @@ impl<'a> Note<'a> {
 
 pub(super) fn inspect<'a>(
     files: &'a Inventory<'a>,
-    moves: &'a [Move],
-    redirect: Option<&'a Redirect>,
+    moves: &'a [FileMove],
+    redirect: Option<&'a RedirectSource>,
     mut patterns: Vec<String>,
     update_links: bool,
 ) -> DomainResult<(Vec<Rewrite>, Vec<Warning>)> {
@@ -473,14 +505,39 @@ pub(super) fn inspect<'a>(
         }
         let mut note = Note::new(path, map.moved.get(path).copied().unwrap_or(path), text)?;
         syntax::destinations(text, |destination, range, at| {
-            note.link(&map, destination, range, at, update_links)
+            note.link(
+                &map,
+                destination,
+                range,
+                at,
+                (!update_links).then_some(WarningKind::LinkWouldBreak),
+            )
         });
+        if let (Some(yaml), _) = brains_format::split_frontmatter(text) {
+            let offset = yaml.as_ptr() as usize - text.as_ptr() as usize;
+            syntax::destinations(yaml, |dest, range, at| {
+                note.link(
+                    &map,
+                    dest,
+                    range.map(|r| offset + r.start..offset + r.end),
+                    offset + at,
+                    Some(WarningKind::FrontmatterLink),
+                )
+            });
+        }
         note.mentions(&map.literals);
         if let Some((edits, result)) = note.verified_edits()? {
             rewrites.push(Rewrite {
-                path: path.to_owned(),
-                base_revision: entry.revision.clone(),
-                base_sha256: digest(text.as_bytes()),
+                path: note.target.to_string(),
+                base: if note.source == note.target {
+                    RewriteBase::Original {
+                        revision: entry.revision.clone(),
+                    }
+                } else {
+                    RewriteBase::AfterMove {
+                        source: path.to_owned(),
+                    }
+                },
                 result_sha256: digest(result.as_bytes()),
                 edits,
             });

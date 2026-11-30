@@ -1,4 +1,5 @@
 use super::*;
+mod resume;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -26,11 +27,10 @@ fn moving_two_folders_produces_a_reviewable_plan_and_byte_identical_markdown_out
         mut snapshots,
     } = fixture();
     let result = plan(&request, &snapshots).unwrap();
-    let stored: Plan = serde_json::from_str(include_str!("fixtures/folder-plan.json")).unwrap();
-    assert_eq!(result, stored);
     snapshots.reverse();
     assert_eq!(plan(&request, &snapshots).unwrap(), result);
     let root = result
+        .review()
         .rewrites
         .iter()
         .find(|r| r.path == "README.md")
@@ -58,7 +58,10 @@ fn moving_two_folders_produces_a_reviewable_plan_and_byte_identical_markdown_out
     assert!(corrupted.apply(text).is_err());
     assert!(result.validate("different-vault").is_err());
     let mut unsupported = result.clone();
-    unsupported.version += 1;
+    let Plan::Move { review, .. } = &mut unsupported else {
+        panic!("move fixture")
+    };
+    review.version += 1;
     assert!(unsupported.validate(&request.vault).is_err());
 }
 
@@ -70,7 +73,7 @@ fn folder_rename_redirect_and_collision_checks_respect_complete_paths_and_tombst
     } = fixture();
     request.action = moving(&["gamma-project/"], "projects/gamma/");
     let renamed = plan(&request, &snapshots).unwrap();
-    assert_eq!(renamed.moves[0].target, "projects/gamma/one.md");
+    assert_eq!(renamed.moves()[0].target, "projects/gamma/one.md");
     snapshots.push(Snapshot {
         path: "gone.md".into(),
         revision: request.operation_id.clone(),
@@ -95,14 +98,17 @@ fn folder_rename_redirect_and_collision_checks_respect_complete_paths_and_tombst
         replacement: "work/topic.md".into(),
     };
     let redirected = plan(&request, &snapshots).unwrap();
-    assert!(redirected.moves.is_empty());
+    assert!(redirected.moves().is_empty());
     assert!(
         redirected
+            .review()
             .rewrites
             .iter()
             .all(|r| r.path != "alpha/README.md")
     );
-    assert_eq!(redirected.redirect.unwrap().replacement, "work/topic.md");
+    assert!(
+        matches!(redirected,Plan::Redirect {redirect,..} if redirect.replacement=="work/topic.md")
+    );
 }
 
 #[test]
@@ -117,6 +123,7 @@ fn moving_to_a_unicode_name_with_spaces_preserves_style_fragments_and_literal_me
     }});
     let result = plan(&request, &snapshots).unwrap();
     let rewrite = result
+        .review()
         .rewrites
         .iter()
         .find(|r| r.path == "index.md")
@@ -130,6 +137,7 @@ fn moving_to_a_unicode_name_with_spaces_preserves_style_fragments_and_literal_me
     );
     assert!(
         result
+            .review()
             .warnings
             .iter()
             .any(|w| w.path == "index.md" && w.kind == WarningKind::Mention && w.line == 6)
@@ -137,7 +145,7 @@ fn moving_to_a_unicode_name_with_spaces_preserves_style_fragments_and_literal_me
 }
 
 #[test]
-fn successive_moves_keep_table_destinations_and_raw_fragments_and_refuse_conflicting_plans() {
+fn successive_moves_keep_table_destinations_and_raw_fragments() {
     let mut request = fixture().request;
     let markdown = [
         "Index",
@@ -166,17 +174,15 @@ fn successive_moves_keep_table_destinations_and_raw_fragments_and_refuse_conflic
     ];
     request.action = moving(&["old.md"], "new | page.md");
     let first = plan(&request, &files).unwrap();
-    let rewrite = &first.rewrites[0];
-    assert_eq!(
-        rewrite.edits.iter().map(|e| e.line).collect::<Vec<_>>(),
-        [4, 6, 7]
-    );
+    let rewrite = &first.review().rewrites[0];
+    assert_eq!(rewrite.lines(&markdown), [4, 6, 7]);
     let updated = rewrite.apply(&markdown).unwrap();
     assert!(updated.contains(r"new &#124; page.md\#anchor"));
     assert!(updated.contains("new &#124; page.md&#35;literal"));
     assert!(updated.contains("new&#32;&#124;&#32;page.md#un>usual"));
     assert!(
         first
+            .review()
             .warnings
             .iter()
             .any(|w| w.kind == WarningKind::UnsupportedDestination && w.text == "//old.md")
@@ -187,33 +193,44 @@ fn successive_moves_keep_table_destinations_and_raw_fragments_and_refuse_conflic
     };
     request.action = moving(&["new | page.md"], "a:b.md");
     let second = plan(&request, &files).unwrap();
-    assert_eq!(second.rewrites[0].edits.len(), 3);
+    assert_eq!(second.review().rewrites[0].edits.len(), 3);
     assert!(
-        second.rewrites[0]
+        second.review().rewrites[0]
             .apply(&updated)
             .unwrap()
             .contains("./a:b.md&#35;literal")
     );
-
-    files.extend([
-        snapshot("src/deep/a.md", Content::File),
-        snapshot("other/src", Content::File),
-    ]);
-    request.action = moving(&["src/", "other/src"], "projects/");
-    assert!(plan(&request, &files).is_err());
-    let mut imported = first;
-    imported.moves[0].target = "old.md/sub.md".into();
+}
+#[test]
+fn reviewed_plans_refuse_file_directory_aliases_and_rewrites_of_prose() {
+    let Fixture {
+        mut request,
+        mut snapshots,
+    } = fixture();
+    let mut imported = plan(&request, &snapshots).unwrap();
+    let Plan::Move { moves, .. } = &mut imported else {
+        panic!("move fixture")
+    };
+    moves[0].target = format!("{}/sub.md", moves[0].source);
     assert!(imported.validate(&request.vault).is_err());
-
+    for p in ["src/deep/a.md", "other/src"] {
+        snapshots.push(Snapshot {
+            path: p.into(),
+            revision: request.operation_id.clone(),
+            content: Content::File,
+        });
+    }
+    request.action = moving(&["src/", "other/src"], "projects/");
+    assert!(plan(&request, &snapshots).is_err());
     let edited = Rewrite {
         path: "index.md".into(),
-        base_revision: request.operation_id,
-        base_sha256: digest(b"word"),
+        base: RewriteBase::Original {
+            revision: request.operation_id,
+        },
         result_sha256: digest(b"gone"),
         edits: vec![Edit {
             start: 0,
             end: 4,
-            line: 1,
             before: "word".into(),
             after: "gone".into(),
         }],

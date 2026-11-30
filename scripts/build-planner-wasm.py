@@ -2,6 +2,7 @@
 """Build the browser planner with the wasm-bindgen CLI version in Cargo.lock."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,37 @@ def run(args, **kwargs):
     return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
+GLUE = ("planner.js", "planner.d.ts", "planner_bg.wasm.d.ts")
+PRODUCTS = (*GLUE, "planner_bg.wasm")
+
+
+def fingerprint():
+    # A warm Web dev launch should not even start Cargo. Include inputs and outputs
+    # so branch switches, edits to generated glue, and a missing module invalidate it.
+    inputs = [
+        ROOT / name for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
+    ]
+    inputs.append(Path(__file__).resolve())
+    for crate in ("domain", "format", "planner"):
+        directory = ROOT / "crates" / crate
+        inputs.append(directory / "Cargo.toml")
+        inputs.extend(
+            p
+            for p in directory.rglob("*")
+            if p.is_file()
+            and p.suffix in (".rs", ".md", ".json", ".yaml", ".sql", ".toml")
+        )
+    outputs = [OUTPUT / name for name in PRODUCTS]
+    if not all(p.is_file() for p in outputs):
+        return None
+    signature = hashlib.sha256(os.environ.get("RUSTFLAGS", "").encode())
+    for p in sorted(set(inputs + outputs)):
+        signature.update(str(p.relative_to(ROOT)).encode())
+        signature.update(b"\0")
+        signature.update(hashlib.sha256(p.read_bytes()).digest())
+    return signature.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -25,7 +57,19 @@ def main():
         action="store_true",
         help="verify the checked-in JS and TypeScript glue",
     )
+    parser.add_argument(
+        "--if-needed", action="store_true", help="skip a verified, current local build"
+    )
     args = parser.parse_args()
+    stamp = OUTPUT / ".build-signature"
+    if (
+        args.if_needed
+        and not args.check
+        and stamp.is_file()
+        and stamp.read_text() == fingerprint()
+    ):
+        print("Browser planner is up to date.")
+        return
     cargo = os.environ.get("CARGO", "cargo")
     metadata = json.loads(
         run(
@@ -81,7 +125,8 @@ def main():
     run(
         [
             cargo,
-            "build",
+            "rustc",
+            "--crate-type=cdylib",
             "--locked",
             "--release",
             "--target",
@@ -107,7 +152,7 @@ def main():
                 module,
             ]
         )
-        glue = ["planner.js", "planner.d.ts", "planner_bg.wasm.d.ts"]
+        glue = GLUE
         if args.check:
             drift = [
                 name
@@ -121,6 +166,7 @@ def main():
                 )
         for name in ["planner_bg.wasm"] if args.check else [*glue, "planner_bg.wasm"]:
             os.replace(generated / name, OUTPUT / name)
+    stamp.write_text(fingerprint())
 
 
 if __name__ == "__main__":

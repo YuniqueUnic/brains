@@ -1,6 +1,7 @@
 //! Plan vault refactorings from pinned file snapshots without reading or changing storage.
 
 mod moves;
+mod resume;
 mod rewrite;
 mod syntax;
 #[cfg(target_arch = "wasm32")]
@@ -13,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PLAN_VERSION: u32 = 1;
-pub use rewrite::{Edit, Rewrite, Warning, WarningKind};
+pub use resume::{NextStep, Receipt};
+pub use rewrite::{Edit, Rewrite, RewriteBase, Warning, WarningKind};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -70,7 +72,7 @@ pub struct Request {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Move {
+pub struct FileMove {
     pub source: String,
     pub target: String,
     pub base_revision: HexId,
@@ -78,23 +80,43 @@ pub struct Move {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Redirect {
+pub struct RedirectSource {
     pub source: String,
     pub base_revision: HexId,
     pub replacement: String,
     pub replacement_revision: HexId,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolvedPlacement {
+    Into,
+    Exact,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Plan {
+pub struct Review {
     pub version: u32,
     pub vault: String,
     pub operation_id: HexId,
-    pub moves: Vec<Move>,
-    pub redirect: Option<Redirect>,
     pub rewrites: Vec<Rewrite>,
     pub warnings: Vec<Warning>,
+}
+
+/// A saved move contains the exact target of every file, even after a partially completed folder rename.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Plan {
+    Move {
+        review: Review,
+        placement: ResolvedPlacement,
+        moves: Vec<FileMove>,
+    },
+    Redirect {
+        review: Review,
+        redirect: RedirectSource,
+    },
 }
 
 pub(crate) type Inventory<'a> = BTreeMap<&'a str, &'a Snapshot>;
@@ -110,26 +132,33 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
             return Err(invalid(format!("duplicate snapshot for {}", file.path)));
         }
     }
-    let mut result = Plan {
+    let review = |rewrites, warnings| Review {
         version: PLAN_VERSION,
         vault: request.vault.clone(),
         operation_id: request.operation_id.clone(),
-        moves: Vec::new(),
-        redirect: None,
-        rewrites: Vec::new(),
-        warnings: Vec::new(),
+        rewrites,
+        warnings,
     };
-    let (patterns, update_links) = match &request.action {
+    let result = match &request.action {
         Action::Move {
             sources,
             destination,
             placement,
             update_links,
         } => {
-            let (moves, patterns) =
-                moves::expand(&files_by_path, sources, destination, *placement)?;
-            result.moves = moves;
-            (patterns, *update_links)
+            let expansion = moves::expand(&files_by_path, sources, destination, *placement)?;
+            let (rewrites, warnings) = rewrite::inspect(
+                &files_by_path,
+                &expansion.moves,
+                None,
+                expansion.patterns,
+                *update_links,
+            )?;
+            Plan::Move {
+                review: review(rewrites, warnings),
+                placement: expansion.placement,
+                moves: expansion.moves,
+            }
         }
         Action::Redirect {
             source,
@@ -141,114 +170,118 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
                     .filter(|f| f.content != Content::Trashed)
                     .ok_or_else(|| invalid(format!("expected a live file at {path}")))
             };
-            if source == replacement {
-                return Err(invalid("a redirect needs a different live destination"));
-            }
-            result.redirect = Some(Redirect {
+            let redirect = RedirectSource {
                 source: source.clone(),
                 base_revision: live(source)?.revision.clone(),
                 replacement: replacement.clone(),
                 replacement_revision: live(replacement)?.revision.clone(),
-            });
-            (vec![source.clone()], true)
+            };
+            let (rewrites, warnings) = rewrite::inspect(
+                &files_by_path,
+                &[],
+                Some(&redirect),
+                vec![source.clone()],
+                true,
+            )?;
+            Plan::Redirect {
+                review: review(rewrites, warnings),
+                redirect,
+            }
         }
     };
-    let (rewrites, warnings) = rewrite::inspect(
-        &files_by_path,
-        &result.moves,
-        result.redirect.as_ref(),
-        patterns,
-        update_links,
-    )?;
-    result.rewrites = rewrites;
-    result.warnings = warnings;
     result.validate(&request.vault)?;
     Ok(result)
 }
 
 impl Plan {
-    /// Reject malformed or incompatible saved plans before the first mutation.
+    pub fn review(&self) -> &Review {
+        match self {
+            Self::Move { review, .. } | Self::Redirect { review, .. } => review,
+        }
+    }
+    pub fn moves(&self) -> &[FileMove] {
+        match self {
+            Self::Move { moves, .. } => moves,
+            Self::Redirect { .. } => &[],
+        }
+    }
+    /// The original, immutable note used for preview. A moved target must later use its copy revision for CAS.
+    pub fn input<'a>(&'a self, rewrite: &'a Rewrite) -> DomainResult<(&'a str, &'a HexId)> {
+        match &rewrite.base {
+            RewriteBase::Original { revision } => Ok((&rewrite.path, revision)),
+            RewriteBase::AfterMove { source } => self
+                .moves()
+                .iter()
+                .find(|m| m.source == *source && m.target == rewrite.path)
+                .map(|m| (m.source.as_str(), &m.base_revision))
+                .ok_or_else(|| invalid("rewrite refers to a missing move")),
+        }
+    }
     pub fn validate(&self, vault: &str) -> DomainResult<()> {
-        if self.version != PLAN_VERSION || self.vault != vault || vault.trim().is_empty() {
+        let review = self.review();
+        if review.version != PLAN_VERSION || review.vault != vault || vault.trim().is_empty() {
             return Err(invalid("plan version or vault does not match"));
         }
-        if self.moves.is_empty() == self.redirect.is_none() {
-            return Err(invalid("a plan requires moves or one redirect"));
-        }
-        let mut sources = BTreeMap::new();
+        let mut sources = BTreeSet::new();
         let mut targets = BTreeSet::new();
-        for step in &self.moves {
-            VaultPath::new(&step.source)?;
-            VaultPath::new(&step.target)?;
-            if sources
-                .insert(step.source.as_str(), &step.base_revision)
-                .is_some()
-                || !targets.insert(step.target.as_str())
-            {
-                return Err(invalid("duplicate move source or target"));
-            }
-        }
-        let paths: BTreeSet<_> = targets
-            .iter()
-            .copied()
-            .chain(sources.keys().copied())
-            .collect();
-        if paths.len() != targets.len() + sources.len() {
-            return Err(invalid("a move target collides with a selected source"));
-        }
-        for &path in &paths {
-            let mut parent = path;
-            while let Some((ancestor, _)) = parent.rsplit_once('/') {
-                if paths.contains(ancestor)
-                    && (targets.contains(ancestor) || targets.contains(path))
-                {
-                    return Err(invalid(format!(
-                        "file and directory move paths overlap at {ancestor}"
-                    )));
+        match self {
+            Self::Move { moves, .. } => {
+                if moves.is_empty() {
+                    return Err(invalid("empty move plan"));
                 }
-                parent = ancestor;
+                for step in moves {
+                    VaultPath::new(&step.source)?;
+                    VaultPath::new(&step.target)?;
+                    if !sources.insert(step.source.as_str())
+                        || !targets.insert(step.target.as_str())
+                    {
+                        return Err(invalid("duplicate move source or target"));
+                    }
+                }
+                let paths: BTreeSet<_> = sources.union(&targets).copied().collect();
+                if paths.len() != sources.len() + targets.len() {
+                    return Err(invalid("move target collides with a selected source"));
+                }
+                for &path in &paths {
+                    let mut parent = path;
+                    while let Some((ancestor, _)) = parent.rsplit_once('/') {
+                        if paths.contains(ancestor)
+                            && (targets.contains(ancestor) || targets.contains(path))
+                        {
+                            return Err(invalid(format!(
+                                "file and directory move paths overlap at {ancestor}"
+                            )));
+                        }
+                        parent = ancestor;
+                    }
+                }
             }
-        }
-        if let Some(redirect) = &self.redirect {
-            VaultPath::new(&redirect.source)?;
-            VaultPath::new(&redirect.replacement)?;
-            if redirect.source == redirect.replacement {
-                return Err(invalid("circular redirect"));
+            Self::Redirect { redirect, .. } => {
+                VaultPath::new(&redirect.source)?;
+                VaultPath::new(&redirect.replacement)?;
+                if redirect.source == redirect.replacement {
+                    return Err(invalid("circular redirect"));
+                }
             }
         }
         let mut rewritten = BTreeSet::new();
-        for rewrite in &self.rewrites {
-            VaultPath::new(&rewrite.path)?;
-            if !rewritten.insert(&rewrite.path)
-                || targets.contains(rewrite.path.as_str())
-                || sources
-                    .get(rewrite.path.as_str())
-                    .is_some_and(|r| **r != rewrite.base_revision)
-                || self.redirect.as_ref().is_some_and(|r| {
-                    r.source == rewrite.path
-                        || r.replacement == rewrite.path
-                            && r.replacement_revision != rewrite.base_revision
-                })
+        for edit in &review.rewrites {
+            VaultPath::new(&edit.path)?;
+            let (original, revision) = self.input(edit)?;
+            if !rewritten.insert(original)
+                || matches!(edit.base, RewriteBase::Original { .. })
+                    && (sources.contains(original) || targets.contains(original))
+                || matches!(self,Self::Redirect{redirect,..} if original==redirect.source || original==redirect.replacement && revision!=&redirect.replacement_revision)
             {
-                return Err(invalid(format!(
-                    "inconsistent rewrite for {}",
-                    rewrite.path
-                )));
+                return Err(invalid(format!("inconsistent rewrite for {}", edit.path)));
             }
-            rewrite.validate()?;
+            edit.validate()?;
         }
         Ok(())
     }
-
-    pub fn result_path<'a>(&'a self, path: &'a str) -> &'a str {
-        self.moves
-            .iter()
-            .find(|m| m.source == path)
-            .map_or(path, |m| m.target.as_str())
-    }
 }
 
-pub fn digest(bytes: &[u8]) -> String {
+fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 fn invalid(message: impl Into<String>) -> DomainError {

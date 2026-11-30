@@ -4,8 +4,8 @@
   "version": "0.9.1",
   "type": "module",
   "scripts": {
-    "dev": "python3 ../../scripts/build-planner-wasm.py && vite",
-    "build": "python3 ../../scripts/build-planner-wasm.py && pnpm run build:assets",
+    "dev": "python3 ../../scripts/build-planner-wasm.py --if-needed && vite",
+    "build": "python3 ../../scripts/build-planner-wasm.py --if-needed && pnpm run build:assets",
     "preview": "vite preview",
     "build:assets": "tsc -b && vite build"
   },
