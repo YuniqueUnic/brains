@@ -21,6 +21,7 @@ pub enum NextStep {
     Transfer,
     TrashSource { if_revision: HexId },
     Write { if_revision: HexId },
+    Restore { revision: HexId, if_revision: HexId },
     Complete,
     ReadParent { revision: HexId },
     Conflict { reason: String },

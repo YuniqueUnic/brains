@@ -4,13 +4,18 @@
 //! indexed in P0 (design §6.1: ambiguous `[[x]]` must not be auto-resolved).
 
 mod headings;
-pub use headings::HeadingSlugs;
+pub use headings::heading_ids;
 mod references;
 mod spans;
 pub use references::{DocumentLink, has_anchor, reader_target, reference_stem};
 pub use spans::{Markdown, MarkdownSpan, SpanKind};
 
 use brains_domain::VaultPath;
+
+fn options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_OLD_FOOTNOTES
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkKind {

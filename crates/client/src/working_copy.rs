@@ -216,6 +216,13 @@ pub fn checkout(
 
 /// Compare the working directory, the manifest and the store.
 pub fn status(endpoint: &dyn FileEndpoint, root: &Path) -> ClientResult<StatusReport> {
+    status_with_detection(endpoint, root, true)
+}
+fn status_with_detection(
+    endpoint: &dyn FileEndpoint,
+    root: &Path,
+    detect: bool,
+) -> ClientResult<StatusReport> {
     let manifest = require_manifest(root)?;
     let local = local_paths(root)?;
     let store: BTreeMap<_, _> = endpoint
@@ -262,7 +269,9 @@ pub fn status(endpoint: &dyn FileEndpoint, root: &Path) -> ClientResult<StatusRe
             }),
         }
     }
-    report.moves = moves::detect(root, &report.rows, &manifest, &local)?;
+    if detect {
+        report.moves = moves::detect(root, &report.rows, &manifest, &local)?;
+    }
     Ok(report)
 }
 
@@ -443,9 +452,53 @@ pub fn push(
     dry_run: bool,
     update_links: bool,
 ) -> ClientResult<PushReport> {
+    push_with_options(
+        client,
+        root,
+        PushOptions {
+            dry_run,
+            update_links,
+            detect_moves: true,
+        },
+    )
+}
+
+pub struct PushOptions {
+    pub dry_run: bool,
+    pub update_links: bool,
+    pub detect_moves: bool,
+}
+
+pub fn discard_plan(root: &Path, dry_run: bool) -> ClientResult<bool> {
+    require_manifest(root)?;
+    moves::discard(root, dry_run)
+}
+
+pub fn push_with_options(
+    client: &dyn crate::Library,
+    root: &Path,
+    options: PushOptions,
+) -> ClientResult<PushReport> {
+    let PushOptions {
+        dry_run,
+        update_links,
+        detect_moves,
+    } = options;
+    if moves::has_recovery(root) && !detect_moves {
+        return Err(invalid(
+            "A saved move is pending. Use bsx push DIR --discard-plan with the same checkout directory before publishing ordinary additions and deletions.",
+        ));
+    }
     let endpoint = crate::retry::RetryingEndpoint::new(client, Default::default());
     let mut manifest = require_manifest(root)?;
-    let status = status(&endpoint, root)?;
+    let mut status = status_with_detection(&endpoint, root, detect_moves)?;
+    let (blocked, pending): (Vec<_>, Vec<_>) = status
+        .moves
+        .into_iter()
+        .partition(|m| !brains_domain::path::prefix_has(&manifest.prefix, &m.target));
+    let reserved: std::collections::BTreeSet<_> = blocked.iter().map(|m| &m.source).collect();
+    status.rows.retain(|r| !reserved.contains(&r.path));
+    status.moves = pending;
     let mut result = PushReport::default();
     if !status.moves.is_empty() || moves::has_recovery(root) {
         moves::push_moves(
@@ -466,6 +519,10 @@ pub fn push(
             dry_run,
             &mut result,
         )?;
+    }
+    for pair in blocked {
+        result.conflicts.push(pair.target.clone());
+        result.moves.push(pair);
     }
     result.conflicts.sort();
     result.conflicts.dedup();

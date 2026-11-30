@@ -84,19 +84,29 @@ impl VaultReferences {
 }
 
 #[wasm_bindgen]
-#[derive(Default)]
-pub struct HeadingAnchors {
-    slugs: brains_format::markdown::HeadingSlugs,
-}
+pub struct CopyHistory(crate::HistoryWalk);
 #[wasm_bindgen]
-impl HeadingAnchors {
+impl CopyHistory {
     #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(root: &str) -> Result<CopyHistory, JsError> {
+        Ok(Self(crate::HistoryWalk::after_page(serde_json::from_str(
+            root,
+        )?)))
     }
-    pub fn add(&mut self, text: &str) -> String {
-        self.slugs.add(text)
+    pub fn fork(&self) -> CopyHistory {
+        Self(self.0.clone())
     }
+    pub fn next(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.next())?)
+    }
+    pub fn accept(&mut self, revision: &str) -> Result<(), JsError> {
+        Ok(self.0.accept(serde_json::from_str(revision)?)?)
+    }
+}
+
+#[wasm_bindgen]
+pub fn heading_ids(markdown: &str) -> Vec<String> {
+    brains_format::markdown::heading_ids(markdown)
 }
 
 #[wasm_bindgen]
@@ -129,4 +139,32 @@ pub fn verify_move_links(files: &str, moves: &str, documents: &str) -> Result<St
         &moves.iter().collect::<Vec<_>>(),
         &reviewed,
     )?)?)
+}
+
+#[wasm_bindgen]
+pub fn candidate_queries(targets: &str, mentions: &str) -> Result<String, JsError> {
+    let targets: Vec<String> = serde_json::from_str(targets)?;
+    let mentions: Vec<String> = serde_json::from_str(mentions)?;
+    Ok(serde_json::to_string(&crate::candidate_queries(
+        &targets.iter().map(String::as_str).collect::<Vec<_>>(),
+        &mentions.iter().map(String::as_str).collect::<Vec<_>>(),
+    ))?)
+}
+
+#[wasm_bindgen]
+pub fn next_inverse_write(op: &str, write: &str, head: &str) -> Result<String, JsError> {
+    let step: crate::InverseWrite = serde_json::from_str(write)?;
+    let receipt: Option<crate::InverseReceipt> = serde_json::from_str(head)?;
+    Ok(serde_json::to_string(&step.next(
+        &brains_domain::HexId::from_hex(op)?,
+        receipt.as_ref(),
+    ))?)
+}
+
+#[wasm_bindgen]
+pub fn next_inverse_transfer(source: &str, target: &str) -> Result<String, JsError> {
+    Ok(serde_json::to_string(&crate::inverse_transfer(
+        serde_json::from_str(source)?,
+        serde_json::from_str(target)?,
+    ))?)
 }

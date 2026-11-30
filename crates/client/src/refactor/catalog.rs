@@ -124,38 +124,20 @@ impl Catalog {
         let indexed_before = self.indexed(client)?;
         let max_bytes = retry.run(|| client.capabilities())?.limits.max_text_bytes as i64;
         let mut found = BTreeSet::new();
-        // YAML can fold a destination across lines without spelling its complete name.
-        let mut needles = BTreeSet::from([String::from("links")]);
-        // A Markdown body needs a raw spelling of the target, an escaped spelling,
-        // or a link whose relative path points back to an ancestor. The broad
-        // bracket filter costs one paged scan when a folder has many targets.
-        if targets.len() <= 8 {
-            for &path in targets {
-                let mut cursor = None;
-                loop {
-                    let page = retry.run(|| client.links(path, true, cursor.as_deref()))?;
-                    found.extend(page.items.into_iter().map(|r| r.source));
-                    cursor = page.next_cursor;
-                    if cursor.is_none() {
-                        break;
-                    }
+        let queries = brains_sdk::planner::candidate_queries(targets, mentions);
+        for path in &queries.backlinks {
+            let mut cursor = None;
+            loop {
+                let page = retry.run(|| client.links(path, true, cursor.as_deref()))?;
+                found.extend(page.items.into_iter().map(|r| r.source));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
                 }
-                let filename = path.rsplit('/').next().unwrap_or(path);
-                let stem = brains_format::markdown::reference_stem(filename);
-                needles.insert(if stem.is_empty() { filename } else { stem }.to_string());
-            }
-            needles.extend(["%", "&", "\\"].map(str::to_owned));
-        } else {
-            needles.extend(["]", "\\"].map(str::to_owned));
-        }
-        for &path in mentions {
-            let path = path.trim_end_matches('/');
-            if !path.is_empty() {
-                needles.insert(path.into());
             }
         }
         for prefix in &self.prefixes {
-            for needle in &needles {
+            for needle in &queries.literals {
                 let mut q = SearchQuery {
                     q: needle.clone(),
                     prefix: prefix.clone(),

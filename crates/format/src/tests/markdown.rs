@@ -160,3 +160,33 @@ fn a_note_editor_can_locate_destinations_without_touching_labels_titles_or_code(
         ]
     );
 }
+
+#[test]
+fn heading_ids_match_reader_and_link_check_contract() {
+    use crate::markdown::{Markdown, heading_ids};
+    use std::collections::BTreeSet;
+
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "# A\n# A\n# A-1\n# A\n# A-2\n",
+            &["a", "a-1", "a-1-1", "a-2", "a-2-1"],
+        ),
+        ("# API  Guide\n# Café & API\n", &["api-guide", "café--api"]),
+        (
+            "# 资料\u{2003}\u{a0}Cafe\u{301} 👍\n",
+            &["资料-cafe\u{301}-"],
+        ),
+        ("# Use `X_1` and [Link](dest.md)!\n", &["use-x_1-and-link"]),
+        (
+            "Foo\nbar\n===\n\nOne  \ntwo\n---\n",
+            &["foo-bar", "one-two"],
+        ),
+        ("# <em>Inline</em> $x^2$\n", &["inline-x2"]),
+        ("# 🔎\n# 🦀\n", &["", "-1"]),
+    ];
+    for &(source, expected) in cases {
+        assert_eq!(heading_ids(source), expected, "{source}");
+        let ids: BTreeSet<_> = expected.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(Markdown::parse(source).headings, ids, "{source}");
+    }
+}

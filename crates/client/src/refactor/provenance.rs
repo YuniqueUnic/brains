@@ -1,9 +1,21 @@
 //! Read reachable move provenance using the existing paged history and immutable revision APIs.
 use super::{catalog::read_prefixes, scopes};
-use crate::{ClientError, ClientResult, Library};
+use crate::{ClientResult, Library};
 use brains_api_types::{Entry, RevisionDto};
 use brains_application::listing::{ListQuery, ListSource};
-use std::collections::BTreeSet;
+use brains_sdk::planner::{HistoryPoint, HistoryRecord, HistoryWalk};
+
+fn history_record(item: &RevisionDto) -> HistoryRecord {
+    HistoryRecord {
+        path: item.path.clone(),
+        revision: item.revision.clone(),
+        parent: item.parent.clone(),
+        copied_from: item.copied_from.as_ref().map(|p| HistoryPoint {
+            path: p.path.clone(),
+            revision: p.revision.clone(),
+        }),
+    }
+}
 
 /// Stream the current path's history in pages. On its original copy revision,
 /// following continues at the exact revision copied, even if the source changed later.
@@ -14,37 +26,24 @@ pub fn follow_history(
     mut visit: impl FnMut(&RevisionDto) -> ClientResult<()>,
 ) -> ClientResult<()> {
     let mut cursor = None;
-    let mut origin = None;
+    let mut walk = HistoryWalk::default();
     loop {
         let page = client.history(path, cursor.as_deref(), 20)?;
         for item in &page.items {
             visit(item)?;
-            if follow && item.parent.is_none() {
-                origin = item.copied_from.clone();
-            }
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
+            if follow && let Some(root) = page.items.last() {
+                walk = HistoryWalk::after_page(history_record(root));
+            }
             break;
         }
     }
-    let mut seen = BTreeSet::new();
-    while let Some(point) = origin {
-        if !seen.insert((point.path.clone(), point.revision.clone())) {
-            return Err(ClientError::invalid(
-                "INVALID_HISTORY",
-                "cyclic copy provenance",
-            ));
-        }
+    while let Some(point) = walk.next() {
         let item = Library::revision_meta(client, &point.path, &point.revision)?;
+        walk.accept(history_record(&item))?;
         visit(&item)?;
-        origin = item
-            .parent
-            .map(|revision| brains_api_types::CopiedFromDto {
-                path: item.path,
-                revision,
-            })
-            .or(item.copied_from);
     }
     Ok(())
 }

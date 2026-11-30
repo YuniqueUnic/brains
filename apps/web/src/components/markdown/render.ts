@@ -1,4 +1,4 @@
-import { HeadingAnchors } from "../../../../../sdk/planner/index";
+import { headingIds } from "../../../../../sdk/planner/index";
 import DOMPurify from "dompurify";
 import { createMarkdownParser } from "../../lib/markdown-parser";
 import { resolveReference } from "./references";
@@ -11,17 +11,13 @@ export function markdownToSafeHtml(
   const renderer = createMarkdownParser();
   const paths = new Map<string, string>();
   const images = new Map<string, string>();
-  const headings = new HeadingAnchors();
+  const headings = headingIds(text)[Symbol.iterator]();
   renderer.use({
     renderer: {
       heading(token) {
         const content = this.parser.parseInline(token.tokens);
-        const plain = DOMPurify.sanitize(content, { RETURN_DOM_FRAGMENT: true });
-        for (const image of plain.querySelectorAll("img")) {
-          image.replaceWith(document.createTextNode(image.alt));
-        }
-        const id = headings.add(plain.textContent ?? "");
-        return `<h${token.depth} id="${id}">${content}</h${token.depth}>`;
+        const id = headings.next().value;
+        return `<h${token.depth} ${id === undefined ? "" : `id="${id}"`}>${content}</h${token.depth}>`;
       },
     },
   });
@@ -43,7 +39,6 @@ export function markdownToSafeHtml(
   const html = DOMPurify.sanitize(
     renderer.parse(text, { async: false }) as string,
   );
-  headings.free();
   const template = document.createElement("template");
   template.innerHTML = html;
   for (const anchor of template.content.querySelectorAll("a")) {

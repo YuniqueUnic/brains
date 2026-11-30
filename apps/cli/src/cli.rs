@@ -351,6 +351,12 @@ enum Command {
     /// Write local changes with the manifest's CAS preconditions.
     Push {
         directory: std::path::PathBuf,
+        /// Publish in-scope additions and deletions separately.
+        #[arg(long, conflicts_with = "discard_plan")]
+        no_detect_moves: bool,
+        /// Forget the saved checkout plan without publishing or undoing committed steps.
+        #[arg(long, conflicts_with = "no_update_links")]
+        discard_plan: bool,
         /// Preserve link destinations when pushing detected renames.
         #[arg(long)]
         no_update_links: bool,
@@ -734,8 +740,20 @@ pub(crate) fn run() -> i32 {
             directory,
             dry_run,
             no_update_links,
+            no_detect_moves,
+            discard_plan,
             json,
-        } => commands::working_copy::push(client, &directory, dry_run, !no_update_links, json),
+        } => commands::working_copy::push(
+            client,
+            &directory,
+            brains_client::working_copy::PushOptions {
+                dry_run,
+                update_links: !no_update_links,
+                detect_moves: !no_detect_moves,
+            },
+            discard_plan,
+            json,
+        ),
     };
 
     match result {

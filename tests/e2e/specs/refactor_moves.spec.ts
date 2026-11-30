@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { headingIds, initializePlanner } from "../../../sdk/planner/index";
 import { expect, type Page } from "@playwright/test";
 import { describe, it } from "@serenity-js/playwright-test";
 import { CallBrainsApi } from "../screenplay/abilities/CallBrainsApi";
@@ -24,10 +26,16 @@ describe("refactor-safe moves", () => {
     const api = CallBrainsApi.using(Instance.baseUrl, Instance.token);
     actor.whoCan(api);
     await page.addInitScript(() => localStorage.setItem("brains-lang", "en"));
+    const markdown = [
+      "# Reader", "[Jump to section](#foo-bar)", "## Reader\n## Reader-1\n## API  Guide\n## <em>Markup</em> $x^2$",
+      ...Array.from({ length: 45 }, (_, i) => "Guide paragraph " + (i + 1) + "."),
+      "Foo\nbar\n===",
+    ].join("\n\n");
+    await initializePlanner(await readFile(new URL("../../../sdk/planner/generated/planner_bg.wasm", import.meta.url)));
     await actor.attemptsTo(
       SeedNoteViaApi(source, "# First edition\nAn older paragraph."),
-      AnotherClientRewrites(source, "# Reader\n## Reader\n## Reader-1\n## API  Guide\n"),
-      SeedNoteViaApi(referrer, "[Guide](before.md#reader)"),
+      AnotherClientRewrites(source, markdown),
+      SeedNoteViaApi(referrer, "[Guide](before.md#foo-bar)"),
       SignIn(), OpenNote(source),
     );
     await renameInline(page, source, source.replace("before.md", "Before.md"));
@@ -39,9 +47,15 @@ describe("refactor-safe moves", () => {
     await expect(notice).toBeVisible();
     await notice.hover();
     await expect(page.getByTestId("editor-path")).toHaveText(target);
-    expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](after.md#reader)");
+    expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](after.md#foo-bar)");
     await page.getByRole("button", { name: "Preview", exact: true }).click();
-    await expect(page.getByTestId("markdown-preview").locator("h2").last()).toHaveAttribute("id", "api--guide");
+    const reader = page.getByTestId("markdown-preview");
+    expect(await reader.locator("h1,h2").evaluateAll(headings => headings.map(h => h.id))).toEqual(headingIds(markdown));
+    await expect(reader.locator("h2[id='markup-x2'] em")).toHaveText("Markup");
+    const section = reader.locator("h1[id='foo-bar']");
+    await expect(section).not.toBeInViewport();
+    await reader.getByRole("link", { name: "Jump to section" }).click();
+    await expect(section).toBeInViewport();
     await page.getByRole("button", { name: "Properties", exact: true }).click();
     await page.getByTestId("history-toggle").click();
     const old = page.getByTestId("history-list").locator(`[data-revision-path="${source}"]`).filter({ hasText: "gen 1" });
@@ -53,7 +67,7 @@ describe("refactor-safe moves", () => {
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(page.getByTestId("editor-path")).toHaveText(source);
     await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Move undone." })).toBeVisible();
-    expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](before.md#reader)");
+    expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](before.md#foo-bar)");
     const history = await api.get(`revisions?path=${encodeURIComponent(target)}`);
     expect((await history.json()).items.map((r: { action: string }) => r.action)).toEqual(["trash", "copy"]);
   });

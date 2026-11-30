@@ -1,64 +1,28 @@
 import {
-  applyRewrite, checkMoveSpellings, nextMove, nextRewrite, planRefactor, remainingMoveLinks, rewriteDependencies,
-  type FileMove, type NextStep, type Plan, type Receipt, type ReviewedDocument, type Snapshot,
+  applyRewrite, checkMoveSpellings, nextInverseTransfer, nextInverseWrite, nextMove, nextRewrite, planRefactor, remainingMoveLinks, rewriteDependencies,
+  type Request, type FileMove, type InverseWrite, type NextStep, type Plan, type Receipt, type ReviewedDocument, type Snapshot,
 } from "../../../../sdk/planner";
-import { api, ApiError, randomOperationId, type Entry, type RevisionDto } from "./client";
+import { api, ApiError, randomOperationId, type RevisionDto } from "./client";
+
+import { entries, inventory, skeleton } from "./refactor-catalog";
 
 type MovePlan = Extract<Plan, { kind: "move" }>;
-type UndoStep = { path: string; expected: string; restore?: string };
+type Restore = Extract<InverseWrite, {kind: "restore"}>;
+type InverseTransfer = { retire: Extract<InverseWrite, {kind: "retire"}>; restore: Restore };
 export type ReviewedMove = {
   plan: MovePlan;
   originals: Map<string, Snapshot>;
   documents: ReviewedDocument[];
   undoId: string;
+  maxTextBytes: number;
 };
 export type MoveResult = {
   moved: FileMove[];
   notes: number;
   links: number;
   errors: string[];
-  undo: UndoStep[];
+  undo: InverseWrite[];
 };
-
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-async function snapshot(entry: Entry, previous?: Snapshot): Promise<Snapshot> {
-  if (previous?.revision === entry.revision) return previous;
-  const { path, revision } = entry;
-  let content: Snapshot["content"] = { kind: entry.state === "trashed" ? "trashed" : "file" };
-  if (entry.state === "live" && /(?:^|\/)[^/]+\.(?:md|markdown)$/i.test(path)) {
-    const bytes = await api.readRevisionRaw(path, revision);
-    try {
-      content = { kind: "markdown", text: utf8.decode(bytes) };
-    } catch {
-      // Binary attachments with Markdown suffixes have no destinations to edit.
-    }
-  }
-  return { path, revision, content };
-}
-
-async function* storedPages(): AsyncGenerator<Entry[]> {
-  let cursor: string | null = null;
-  do {
-    const page = await api.listFiles({ source: "store", include_deleted: true, limit: 100, cursor });
-    yield page.items;
-    cursor = page.next_cursor;
-  } while (cursor);
-}
-
-/** List authoritative HEADs by page. Reuse only immutable bodies at the same path and revision. */
-async function inventory(existing = new Map<string, Snapshot>()): Promise<Map<string, Snapshot>> {
-  const result = new Map<string, Snapshot>();
-  for await (const entries of storedPages()) {
-    for (let start = 0; start < entries.length; start += 6) {
-      const batch = entries.slice(start, start + 6);
-      for (const file of await Promise.all(batch.map(entry => snapshot(entry, existing.get(entry.path))))) {
-        result.set(file.path, file);
-      }
-    }
-  }
-  return result;
-}
 
 export async function reviewMove(
   sources: string[], destination: string, placement: "exact" | "into",
@@ -69,11 +33,16 @@ export async function reviewMove(
   if (!session.scopes.some(scope => /^(read|write|admin)(?::\/?|)$/.test(scope))) {
     throw new Error("A link-safe move needs read access to the whole vault");
   }
-  const originals = await inventory();
-  const plan = await planRefactor({
+  const store = await entries("store");
+  const request: Request = {
     vault: capabilities.vault, operation_id: randomOperationId(),
     action: { kind: "move", sources, destination: destination || "/", placement, update_links: true },
-  }, [...originals.values()]);
+  };
+  const placementPlan = await planRefactor(request, store.map(skeleton));
+  if (placementPlan.kind !== "move") throw new Error("Unexpected refactor action");
+  const maxTextBytes = capabilities.limits.max_text_bytes;
+  const originals = await inventory(store, placementPlan.moves, sources, maxTextBytes);
+  const plan = await planRefactor(request, [...originals.values()]);
   if (plan.kind !== "move") throw new Error("Unexpected refactor action");
   for (const move of plan.moves) {
     const base = expected(move.source);
@@ -98,7 +67,7 @@ export async function reviewMove(
     if (content?.kind !== "markdown") throw new Error(`${input}: missing reviewed Markdown`);
     documents.set(rewrite.path, { path: rewrite.path, before: content.text, after: await applyRewrite(rewrite, content.text) });
   }
-  return { plan, originals, documents: [...documents.values()], undoId: randomOperationId() };
+  return { plan, originals, documents: [...documents.values()], undoId: randomOperationId(), maxTextBytes };
 }
 
 async function head(path: string): Promise<RevisionDto | null> {
@@ -142,11 +111,15 @@ async function checkNamespace(target: string) {
 }
 
 /** If a write lost its response, immutable provenance decides whether it already landed. */
-async function applyTransfer(op: string, move: FileMove) {
+async function applyTransfer(op: string, move: FileMove, inverse?: { pair: InverseTransfer; phase: "restore" | "finish" }) {
   const attempted = new Map<NextStep["kind"], unknown>();
   for (;;) {
     const [source, target] = await Promise.all([head(move.source), head(move.target)]);
-    const step = await decision(move.target, target, history => nextMove(op, move, source && receipt(source), history));
+    const step = inverse
+      ? nextInverseTransfer(nextInverseWrite(op, inverse.pair.retire, source && receipt(source)),
+          nextInverseWrite(op, inverse.pair.restore, target && receipt(target)))
+      : await decision(move.target, target, history => nextMove(op, move, source && receipt(source), history));
+    if (inverse?.phase === "restore" && step.kind === "trash_source" && source && target) return { source, target };
     if (step.kind === "complete" && source && target) return { source, target };
     if (step.kind === "conflict" || step.kind === "copied_with_conflict") throw new Error(step.reason);
     if (attempted.has(step.kind)) throw attempted.get(step.kind);
@@ -158,6 +131,8 @@ async function applyTransfer(op: string, move: FileMove) {
         if (transfer.error || transfer.partial || !transfer.copied || !transfer.source_trashed) {
           throw new Error(transfer.error?.message ?? "The transfer was incomplete");
         }
+      } else if (step.kind === "restore") {
+        await api.restore(move.target, step.revision, step.if_revision, op);
       } else if (step.kind === "trash_source") {
         await api.trash(move.source, step.if_revision, op);
       } else {
@@ -174,21 +149,20 @@ function auditErrors(links: Awaited<ReturnType<typeof remainingMoveLinks>>): str
     Object.entries(refs).map(([path, lines]) => `${path}:${lines.join(",")} → ${target}`));
 }
 
-export async function applyMove({ plan, originals, documents }: ReviewedMove): Promise<MoveResult> {
+export async function applyMove({ plan, originals, documents, maxTextBytes }: ReviewedMove): Promise<MoveResult> {
   if ((await api.getCapabilities()).vault !== plan.review.vault) throw new Error("The reviewed vault has changed");
-  const paths: string[] = [];
-  for await (const entries of storedPages()) paths.push(...entries.map(e => e.path));
+  const paths = (await entries("store")).map(e => e.path);
   await checkMoveSpellings(paths, plan.moves);
   const op = plan.review.operation_id;
   const result: MoveResult = { moved: [], notes: 0, links: 0, errors: [], undo: [] };
   const completed = new Set<string>();
-  const targets = new Map<string, UndoStep>();
+  const targets = new Map<string, InverseWrite>();
   for (const move of plan.moves) {
     try {
       const { source, target } = await applyTransfer(op, move);
-      result.undo.push({ path: move.source, expected: source.revision, restore: move.base_revision });
+      result.undo.push({ kind: "restore", path: move.source, expected: source.revision, revision: move.base_revision });
       if (target.operation_id === op && target.action === "copy") {
-        targets.set(move.target, { path: move.target, expected: target.revision });
+        targets.set(move.target, { kind: "retire", path: move.target, expected: target.revision });
       }
       completed.add(move.source);
       result.moved.push(move);
@@ -224,9 +198,9 @@ export async function applyMove({ plan, originals, documents }: ReviewedMove): P
       result.links += rewrite.edits.length;
       if (top.operation_id === op && top.action === "put" && top.content?.sha256 === rewrite.result_sha256) {
         if (rewrite.base.kind === "original") {
-          result.undo.push({ path: rewrite.path, expected: top.revision, restore: rewrite.base.revision });
+          result.undo.push({ kind: "restore", path: rewrite.path, expected: top.revision, revision: rewrite.base.revision });
         } else {
-          targets.set(rewrite.path, { path: rewrite.path, expected: top.revision });
+          targets.set(rewrite.path, { kind: "retire", path: rewrite.path, expected: top.revision });
         }
       } else {
         // A collaborator edited a previously completed rewrite. Never offer to roll back that edit.
@@ -241,54 +215,76 @@ export async function applyMove({ plan, originals, documents }: ReviewedMove): P
     result.undo = [];
   }
   try {
-    const latest = await inventory(originals);
-    const dangling = await remainingMoveLinks([...latest.values()], result.moved, documents);
-    result.errors.push(...auditErrors(dangling));
+    result.errors.push(...await audit(result.moved, documents, originals, maxTextBytes));
   } catch (error) {
     result.errors.push(detail(error));
   }
   return result;
 }
 
-function undone(head: RevisionDto, step: UndoStep, op: string) {
-  return head.operation_id === op && head.parent === step.expected && (
-    step.restore ? head.action === "restore" && head.restores_revision === step.restore : head.action === "trash"
-  );
+/** Both directions audit the same authoritative inventory and reviewed link edits. */
+async function audit(moves: FileMove[], documents: ReviewedDocument[], originals: Map<string, Snapshot>,
+  maxTextBytes: number, project?: (files: Map<string, Snapshot>) => Promise<void>) {
+  const files = await inventory(await entries("store"), moves, [], maxTextBytes, originals);
+  if (project) await project(files);
+  return auditErrors(await remainingMoveLinks([...files.values()], moves, documents));
 }
 
-/** Restore the original revisions, then retire the copies. Every undo mutation also uses CAS. */
-export async function undoMove(review: ReviewedMove, steps: UndoStep[]): Promise<void> {
-  if (!steps.length) throw new Error("Undo is unavailable after another edit");
-  const { originals, plan, undoId } = review;
+async function restoreRewrite(op: string, write: Restore) {
+  const decide = async () => {
+    const top = await head(write.path);
+    return nextInverseWrite(op, write, top && receipt(top));
+  };
+  let step = await decide();
+  if (step.kind === "restore") {
+    let failure: unknown;
+    try { await api.restore(write.path, step.revision, step.if_revision, op); } catch (error) { failure = error; }
+    step = await decide();
+    if (failure && step.kind !== "complete") throw failure;
+  }
+  if (step.kind !== "complete") throw new Error("reason" in step ? step.reason : "Restore is incomplete");
+}
+
+/** A move back to a retained tombstone restores its original revision before retiring the copy. */
+export async function undoMove(review: ReviewedMove, writes: InverseWrite[]): Promise<void> {
+  if (!writes.length) throw new Error("Undo is unavailable after another edit");
+  const { originals, plan, undoId, maxTextBytes } = review;
   if ((await api.getCapabilities()).vault !== plan.review.vault) throw new Error("The reviewed vault has changed");
-  const simulated = await inventory(originals);
-  const pending: UndoStep[] = [];
-  for (const step of steps) {
-    const current = await head(step.path);
-    if (!current) throw new Error(`${step.path}: the path was removed`);
-    if (!undone(current, step, undoId)) {
-      if (current.revision !== step.expected) throw new Error(`${step.path}: changed since the move`);
-      pending.push(step);
+  const byPath = new Map(writes.map(w => [w.path, w]));
+  const pairs = plan.moves.map(m => {
+    const restore = byPath.get(m.source), retire = byPath.get(m.target);
+    if (restore?.kind !== "restore" || retire?.kind !== "retire") throw new Error("Incomplete inverse plan");
+    const move = { source: m.target, target: m.source, base_revision: retire.expected };
+    return { move, pair: { restore, retire } };
+  });
+  const reverse = pairs.map(p => p.move);
+  const movedPaths = new Map(reverse.map(m => [m.source, m.target]));
+  const documents = review.documents.map(d => ({ path: movedPaths.get(d.path) ?? d.path, before: d.after, after: d.before }));
+  const preflight = async (files: Map<string, Snapshot>) => {
+    await checkMoveSpellings([...files.keys()], reverse);
+    for (const write of writes) {
+      const top = await head(write.path);
+      const step = nextInverseWrite(undoId, write, top && receipt(top));
+      if (step.kind === "conflict") throw new Error(step.reason);
+      if (step.kind === "complete") continue;
+      if (write.kind === "restore") {
+        const original = originals.get(write.path);
+        if (!original || original.revision !== write.revision) throw new Error(`${write.path}: original revision unavailable`);
+        files.set(write.path, original);
+      } else {
+        files.set(write.path, { path: write.path, revision: write.expected, content: { kind: "trashed" } });
+      }
     }
-    if (step.restore) {
-      const original = originals.get(step.path);
-      if (!original || original.revision !== step.restore) throw new Error(`${step.path}: original revision unavailable`);
-      simulated.set(step.path, original);
-    } else {
-      simulated.set(step.path, { path: step.path, revision: step.expected, content: { kind: "trashed" } });
-    }
-  }
-  const reverse = plan.moves.map(m => ({ source: m.target, target: m.source, base_revision: m.base_revision }));
-  await checkMoveSpellings([...simulated.keys()], reverse);
-  const restoredPaths = new Map(plan.moves.map(m => [m.target, m.source]));
-  const restoredLinks = review.documents.map(d => ({ path: restoredPaths.get(d.path) ?? d.path, before: d.after, after: d.before }));
-  const conflicts = auditErrors(await remainingMoveLinks([...simulated.values()], reverse, restoredLinks));
-  if (conflicts.length) throw new Error(conflicts.join("\n"));
-  for (const step of pending) {
-    if (step.restore) await api.restore(step.path, step.restore, step.expected, undoId);
-    else await api.trash(step.path, step.expected, undoId);
-  }
-  const latest = await inventory(originals);
-  const late = auditErrors(await remainingMoveLinks([...latest.values()], reverse, restoredLinks));
-  if (late.length) throw new Error(late.join("\n"));
+  };
+  const verify = async (project?: typeof preflight) => {
+    const conflicts = await audit(reverse, documents, originals, maxTextBytes, project);
+    if (conflicts.length) throw new Error(conflicts.join("\n"));
+  };
+  await verify(preflight);
+  for (const { move, pair } of pairs) await applyTransfer(undoId, move, { pair, phase: "restore" });
+  const originalPaths = new Set(reverse.map(m => m.target));
+  for (const w of writes) if (w.kind === "restore" && !originalPaths.has(w.path)) await restoreRewrite(undoId, w);
+  await verify(preflight);
+  for (const { move, pair } of pairs) await applyTransfer(undoId, move, { pair, phase: "finish" });
+  await verify();
 }

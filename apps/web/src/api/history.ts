@@ -1,8 +1,9 @@
+import { CopyHistory } from "../../../../sdk/planner";
 import { api, type RevisionDto } from "./client";
 
 export type HistoryCursor =
   | { kind: "current"; cursor: string }
-  | { kind: "origin"; path: string; revision: string; visited: Set<string> };
+  | { kind: "origin"; walk: CopyHistory };
 
 interface HistoryResult {
   items: RevisionDto[];
@@ -15,35 +16,35 @@ export async function followedHistory(
   path: string, cursor: HistoryCursor | null, signal: AbortSignal,
 ): Promise<HistoryResult> {
   const items: RevisionDto[] = [];
-  let origin: RevisionDto["copied_from"];
-  let visited: Set<string>;
+  let walk: CopyHistory;
   if (cursor?.kind === "origin") {
-    origin = cursor;
-    visited = new Set(cursor.visited);
+    // An aborted page can be retried from the last cursor the reader actually saw.
+    walk = cursor.walk.fork();
   } else {
     const page = await api.history(path, cursor?.cursor, signal);
     items.push(...page.items);
     if (page.next_cursor) return { items, cursor: { kind: "current", cursor: page.next_cursor } };
-    const oldest = items.at(-1);
-    origin = oldest?.parent ? undefined : oldest?.copied_from;
-    visited = new Set();
+    const root = items.at(-1);
+    if (!root) return { items, cursor: null };
+    walk = new CopyHistory(JSON.stringify(root));
   }
-  while (origin) {
-    const { path: oldPath, revision } = origin;
-    const next: HistoryCursor = { kind: "origin", path: oldPath, revision, visited };
-    if (items.length === 20) return { items, cursor: next };
-    const key = JSON.stringify([oldPath, revision]);
-    if (visited.has(key)) throw new Error("Cyclic copy provenance");
+  for (;;) {
+    const point: { path: string; revision: string } | null = JSON.parse(walk.next());
+    if (!point) {
+      walk.free();
+      return { items, cursor: null };
+    }
+    const next: HistoryCursor = { kind: "origin", walk };
+    if (items.length >= 20) return { items, cursor: next };
     let item: RevisionDto;
     try {
-      item = await api.readRevisionMeta(oldPath, revision, signal);
+      item = await api.readRevisionMeta(point.path, point.revision, signal);
     } catch (error) {
       signal.throwIfAborted();
       return { items, cursor: next, error: String(error) };
     }
-    visited.add(key);
+    signal.throwIfAborted();
+    walk.accept(JSON.stringify(item));
     items.push(item);
-    origin = item.parent ? { path: item.path, revision: item.parent } : item.copied_from;
   }
-  return { items, cursor: null };
 }

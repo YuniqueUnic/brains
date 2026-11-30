@@ -1,11 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 
-export class HeadingAnchors {
+export class CopyHistory {
     free(): void;
     [Symbol.dispose](): void;
-    add(text: string): string;
-    constructor();
+    accept(revision: string): void;
+    fork(): CopyHistory;
+    constructor(root: string);
+    next(): string;
 }
 
 /**
@@ -20,7 +22,15 @@ export class VaultReferences {
 
 export function apply_rewrite(rewrite: string, text: string): string;
 
+export function candidate_queries(targets: string, mentions: string): string;
+
 export function check_move_spellings(paths: string, moves: string): void;
+
+export function heading_ids(markdown: string): string[];
+
+export function next_inverse_transfer(source: string, target: string): string;
+
+export function next_inverse_write(op: string, write: string, head: string): string;
 
 export function next_move(operation: string, step: string, source: string, target: string): string;
 
@@ -36,12 +46,18 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly __wbg_headinganchors_free: (a: number, b: number) => void;
+    readonly __wbg_copyhistory_free: (a: number, b: number) => void;
     readonly __wbg_vaultreferences_free: (a: number, b: number) => void;
     readonly apply_rewrite: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly candidate_queries: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly check_move_spellings: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly headinganchors_add: (a: number, b: number, c: number, d: number) => void;
-    readonly headinganchors_new: () => number;
+    readonly copyhistory_accept: (a: number, b: number, c: number, d: number) => void;
+    readonly copyhistory_fork: (a: number) => number;
+    readonly copyhistory_new: (a: number, b: number, c: number) => void;
+    readonly copyhistory_next: (a: number, b: number) => void;
+    readonly heading_ids: (a: number, b: number, c: number) => void;
+    readonly next_inverse_transfer: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly next_inverse_write: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly next_move: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly next_rewrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly plan_refactor: (a: number, b: number, c: number, d: number, e: number) => void;

@@ -203,7 +203,7 @@ function revisionDto(path: string, rev: DemoRevision): RevisionDto {
 
 export const demoApi = {
   async getCapabilities() {
-    return { vault: "demo", features: { remote_conversion: false, remote_url_import: false, resource_policy: true } };
+    return { vault: "demo", limits: { max_text_bytes: Number.MAX_SAFE_INTEGER, max_attachment_bytes: Number.MAX_SAFE_INTEGER }, features: { remote_conversion: false, remote_url_import: false, resource_policy: true } };
   },
   async convertDocument(_path: string, _to?: string): Promise<never> {
     throw new ApiError(501, "CAPABILITY_UNSUPPORTED", "Cloud conversion is unavailable in the demo.");

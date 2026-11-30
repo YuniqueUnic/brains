@@ -1,25 +1,31 @@
-import { useRef, type Dispatch, type SetStateAction } from "react";
+import { useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
 import { applyMove, reviewMove, undoMove, type MoveResult, type ReviewedMove } from "../api/refactor";
 import { flushDrafts, relocateDraft } from "../components/editor/editor-settings";
 
+import type { EditorState } from "../components/editor/editor-core";
+
 type PathMove = { source: string; target: string };
 
-export function useMoveBatch({
-  entryRevision, refreshFiles, fail, requestOpen, setBatchRunning, setSelected, editorPath, dirtyPath, reloadClean, t,
-}: {
+interface MoveContext {
   entryRevision: (path: string) => string | undefined;
   refreshFiles: () => Promise<void>;
   fail: (error: unknown) => void;
   requestOpen: (path: string) => void;
   setBatchRunning: (running: boolean) => void;
   setSelected: Dispatch<SetStateAction<Set<string>>>;
-  editorPath: () => string | undefined;
-  dirtyPath: () => string | undefined;
+  editor: RefObject<EditorState>;
   reloadClean: (path: string) => void;
   t: (key: string, vars?: Record<string, unknown>) => string;
-}) {
+}
+
+export function useMoveBatch({ entryRevision, refreshFiles, fail, requestOpen, setBatchRunning, setSelected, editor, reloadClean, t }: MoveContext) {
   const busy = useRef(false);
+  function dirtyPath() {
+    const current = editor.current;
+    return current.kind === "dirty" || current.kind === "saving" || current.kind === "conflict" || current.kind === "error"
+      ? current.path : undefined;
+  }
 
   async function refresh(moves: PathMove[], rewritten: string[]) {
     flushDrafts();
@@ -27,7 +33,8 @@ export function useMoveBatch({
     for (const [from, to] of moved) relocateDraft(from, to);
     setSelected(prev => new Set([...prev].map(p => moved.get(p) ?? p)));
     try { await refreshFiles(); } catch (error) { fail(error); }
-    const path = editorPath();
+    const current = editor.current;
+    const path = current.kind === "empty" || current.kind === "loading" ? undefined : current.path;
     if (!path) return;
     const target = moved.get(path);
     if (target) requestOpen(target);

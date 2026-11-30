@@ -1,5 +1,7 @@
 //! Plan vault refactorings from pinned file snapshots without reading or changing storage.
 
+mod history;
+mod inverse;
 mod moves;
 mod references;
 mod resume;
@@ -14,9 +16,14 @@ use brains_domain::{DomainError, DomainResult, HexId, VaultPath};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use history::{HistoryPoint, HistoryRecord, HistoryWalk};
+pub use inverse::{InverseReceipt, InverseWrite, inverse_transfer};
+
 pub const PLAN_VERSION: u32 = 1;
 pub use moves::check_move_spellings;
-pub use references::{Backlinks, ReviewedLinks, referrers, remaining_backlinks};
+pub use references::{
+    Backlinks, CandidateQueries, ReviewedLinks, candidate_queries, referrers, remaining_backlinks,
+};
 pub use resume::{NextStep, Receipt};
 pub use rewrite::{Edit, Rewrite, RewriteBase, Warning, WarningKind};
 

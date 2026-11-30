@@ -16,6 +16,15 @@ use std::{
 pub struct WorkingMove {
     pub source: String,
     pub target: String,
+    pub reason: String,
+}
+
+fn candidate_hash(bytes: &[u8]) -> Option<String> {
+    if std::str::from_utf8(bytes).is_ok_and(|s| s.trim().is_empty()) {
+        None
+    } else {
+        Some(hash(bytes))
+    }
 }
 
 pub(super) fn detect(
@@ -30,7 +39,9 @@ pub(super) fn detect(
         match row.local {
             Some(SideChange::Added) => {
                 let bytes = crate::import::read_regular(root, &local[&row.path])?;
-                added.entry(hash(&bytes)).or_default().push(&row.path);
+                if let Some(sha) = candidate_hash(&bytes) {
+                    added.entry(sha).or_default().push(&row.path);
+                }
             }
             Some(SideChange::Deleted) => {
                 deleted
@@ -47,22 +58,45 @@ pub(super) fn detect(
             .iter()
             .filter(|(p, _)| !prefix_has(&manifest.prefix, p))
         {
-            if std::fs::symlink_metadata(disk).map_err(io)?.is_file() {
-                let sha = hash(&crate::import::read_regular(root, disk)?);
-                if deleted.contains_key(&sha) {
-                    added.entry(sha).or_default().push(path);
-                }
+            if std::fs::symlink_metadata(disk).map_err(io)?.is_file()
+                && let Some(sha) = candidate_hash(&crate::import::read_regular(root, disk)?)
+                && deleted.contains_key(&sha)
+            {
+                added.entry(sha).or_default().push(path);
             }
         }
     }
     let mut pairs = Vec::new();
     for (sha, sources) in deleted {
-        if let ([source], Some([target])) = (sources.as_slice(), added.get(&sha).map(Vec::as_slice))
-        {
-            pairs.push(WorkingMove {
-                source: (*source).into(),
-                target: (*target).into(),
-            });
+        let Some(targets) = added.get(&sha) else {
+            continue;
+        };
+        let outside: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter(|p| !prefix_has(&manifest.prefix, p))
+            .collect();
+        if outside.is_empty() {
+            if let ([source], [target]) = (sources.as_slice(), targets.as_slice()) {
+                pairs.push(WorkingMove {
+                    source: (*source).into(),
+                    target: (*target).into(),
+                    reason: "identical content".into(),
+                });
+            }
+        } else {
+            for source in sources {
+                for target in &outside {
+                    pairs.push(WorkingMove {
+                        source: source.into(),
+                        target: (*target).into(),
+                        reason: format!(
+                            "identical content outside checkout prefix {}; use --no-detect-moves to publish ordinary changes inside the prefix",
+                            manifest.prefix
+                        ),
+                    });
+                }
+            }
         }
     }
     pairs.sort_by(|a, b| a.source.cmp(&b.source));
@@ -175,6 +209,16 @@ pub(super) fn has_recovery(root: &Path) -> bool {
     root.join(RECOVERY).exists()
 }
 
+pub(super) fn discard(root: &Path, dry_run: bool) -> ClientResult<bool> {
+    if !has_recovery(root) {
+        return Ok(false);
+    }
+    if !dry_run {
+        std::fs::remove_file(root.join(RECOVERY)).map_err(io)?;
+    }
+    Ok(true)
+}
+
 fn pending_snapshot(root: &Path, row: &StatusRow, manifest: &Manifest) -> ClientResult<Snapshot> {
     let content = if row.local == Some(SideChange::Deleted) {
         Content::Trashed
@@ -224,6 +268,23 @@ fn saved_plan(
     Ok(Some(plan))
 }
 
+/// A pending remote mutation still needs the user's on-disk rename intent.
+fn local_intent(root: &Path, step: &FileMove, original: &str) -> ClientResult<()> {
+    let missing = match std::fs::symlink_metadata(root.join(&step.source)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(io(e)),
+        Ok(_) => false,
+    };
+    if missing && disk_hash(root, &step.target)?.as_deref() == Some(original) {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "{} -> {} no longer matches the local rename. Run bsx push DIR --discard-plan with the same checkout directory to abandon the saved plan.",
+            step.source, step.target
+        )))
+    }
+}
+
 pub(super) fn push_moves(
     client: &dyn Library,
     root: &Path,
@@ -255,6 +316,7 @@ pub(super) fn push_moves(
         result.moves.push(WorkingMove {
             source: m.source.clone(),
             target: m.target.clone(),
+            reason: "identical content".into(),
         });
         if !prefix_has(&manifest.prefix, &m.target) {
             result.conflicts.push(m.target.clone());
@@ -273,6 +335,31 @@ pub(super) fn push_moves(
         return Ok(());
     }
     if let Some(plan) = &saved {
+        if !update_links
+            && matches!(
+                plan,
+                Plan::Move {
+                    update_links: true,
+                    ..
+                }
+            )
+        {
+            return Err(invalid(
+                "The saved plan updates links. Resume without --no-update-links, or use bsx push DIR --discard-plan with the same checkout directory to abandon it.",
+            ));
+        }
+        for step in plan.moves() {
+            let original = client.revision_raw(&step.source, step.base_revision.as_str())?;
+            if let Err(mismatch) = local_intent(root, step, &hash(&original))
+                && !refactor::move_complete(client, step, &plan.review().operation_id)?
+            {
+                return Err(mismatch);
+            }
+        }
+        // Newly detected moves belong to a subsequent plan, never to the ordinary add/delete pass.
+        for m in &status.moves {
+            reserved.extend([m.source.clone(), m.target.clone()]);
+        }
         // A manually edited conflicted referrer may be pushed after pull refreshed its base.
         for rewrite in &plan.review().rewrites {
             if let RewriteBase::Original { revision } = &rewrite.base
@@ -341,7 +428,9 @@ pub(super) fn push_moves(
         crate::filesystem::write_json_atomic(&root.join(RECOVERY), &plan)
             .map_err(ClientError::transport)?;
     }
-    let applied = refactor::apply(client, &plan)?;
+    let applied = refactor::apply_checked(client, &plan, |step| {
+        local_intent(root, step, &mirrors[&step.target].original)
+    })?;
     let completed_moves: BTreeSet<_> = applied
         .steps
         .iter()
@@ -376,15 +465,9 @@ pub(super) fn push_moves(
         else {
             continue;
         };
-        let Some(local) = disk_hash(root, &path)? else {
-            result.conflicts.push(path);
-            continue;
-        };
-        if local != mirror.original && &local != desired {
-            result.conflicts.push(path);
-            continue;
-        }
-        if &local != desired {
+        let local = disk_hash(root, &path)?;
+        // A receipt establishes the committed base. Keep newer local edits or deletions on disk.
+        if local.as_deref() == Some(&mirror.original) && &mirror.original != desired {
             let bytes = client.revision_raw(&path, &revision)?;
             if &hash(&bytes) != desired {
                 return Err(invalid("committed bytes differ from the reviewed rewrite"));

@@ -18,19 +18,20 @@ def exercise_checkout_refactor(cli, profile, root):
         call("put", path, "--create", data=text.encode())
 
     create("guide/topic.md", "# First edition\n")
-    headings = "Café & API\n==========\n\n# Intro\n## **Intro**\n## Intro-1\n## API  Guide\n"
+    headings = "Café & API\n==========\n\n# Intro\n## **Intro**\n## Intro-1\n## API  Guide\n\nFoo\nbar\n===\n"
     cli.put(profile, "guide/topic.md", headings.encode())
     create("notes/index.md", "---\nlinks:\n  Guide: '../guide/topic.md#caf%C3%A9--api'\n---\n"
            "# Contents\n[self](#contents) [duplicate](../guide/topic.md#intro-1-1) "
-           "[spaces](../guide/topic.md#api--guide) [missing](../guide/topic.md#absent)\n")
+           "[spaces](../guide/topic.md#api-guide) [setext](../guide/topic.md#foo-bar) [missing](../guide/topic.md#absent)\n")
     relation, = rows("links", "--backlinks", "--prefix", "guide/")
     assert relation["source"] == "notes/index.md"
     assert {f["fragment"]: f["valid"] for f in relation["fragments"]} == {
-        "intro-1-1": True, "api--guide": True, "caf%C3%A9--api": True, "absent": False,
+        "intro-1-1": True, "api-guide": True, "foo-bar": True, "caf%C3%A9--api": True, "absent": False,
     }
     finding, = document("check", "--prefix", "notes/", expected=10)["findings"]
     assert (finding["path"], finding["rule"]) == ("notes/index.md", "link-fragment-unresolved")
-    cli.put(profile, "notes/index.md", b"[topic](../guide/topic.md#intro-1-1)\n")
+    cli.put(profile, "notes/index.md", b"[topic](../guide/topic.md#foo-bar)\n")
+    call("check", "--prefix", "notes/")
 
     call("mv", "guide/topic.md", "guide/intermediate.md")
     call("mv", "guide/intermediate.md", "guide/current.md")
@@ -64,8 +65,8 @@ def exercise_checkout_refactor(cli, profile, root):
     (files / "b.md").rename(files / "two.md")
     (files / "index.md").write_text("Unpublished paragraph.\n" + (files / "index.md").read_text())
     (files / "fresh.md").write_text("[A](a.md#alpha)\n")
-    moves = [{"source": "work/a.md", "target": "work/new/one.md"},
-             {"source": "work/b.md", "target": "work/two.md"}]
+    moves = [{"source": "work/a.md", "target": "work/new/one.md", "reason": "identical content"},
+             {"source": "work/b.md", "target": "work/two.md", "reason": "identical content"}]
     assert document("status", checkout)["moves"] == moves
     preview = document("push", checkout, "--dry-run")
     assert preview["moves"] == moves and preview["written"] == 2
@@ -106,6 +107,8 @@ def exercise_checkout_refactor(cli, profile, root):
 
     create("dupes/left.md", "Equal bytes")
     create("dupes/right.md", "Equal bytes")
+    create("dupes/empty.md", "")
+    create("dupes/space.md", " \u2003\n")
     duplicates = root / f"{profile}-duplicates"
     call("checkout", duplicates, "--prefix", "dupes")
     for old_name, new_name in [("left.md", "one.md"), ("right.md", "two.md")]:
@@ -114,8 +117,63 @@ def exercise_checkout_refactor(cli, profile, root):
     result = document("push", duplicates)
     assert (result["written"], result["trashed"], result["moves"]) == (2, 2, [])
     (duplicates / "dupes/one.md").rename(duplicates / "out-of-scope.md")
-    assert document("push", duplicates, expected=11)["conflicts"] == ["out-of-scope.md"]
+    for old, new in [("empty.md", "other-empty.md"), ("space.md", "other-space.md")]:
+        (duplicates / "dupes" / old).rename(duplicates / "dupes" / new)
+    (duplicates / "dupes/independent.md").write_text("An independent change")
+    pairs = document("status", duplicates)["moves"]
+    pair, = pairs
+    assert (pair["source"], pair["target"]) == ("dupes/one.md", "out-of-scope.md")
+    assert "outside checkout prefix dupes" in pair["reason"] and "--no-detect-moves" in pair["reason"]
+    human = call("push", duplicates, "--dry-run", expected=11)
+    assert all(value.encode() in human for value in pair.values())
+    assert document("push", duplicates, "--dry-run", expected=11)["moves"] == pairs
+    call("cat", "dupes/independent.md", expected=3)
+    report = document("push", duplicates, expected=11)
+    assert report["conflicts"] == ["out-of-scope.md"] and report["moves"] == pairs
     assert call("cat", "dupes/one.md") == b"Equal bytes"
+    assert call("cat", "dupes/independent.md") == b"An independent change"
+    assert call("cat", "dupes/other-empty.md") == b""
+    assert call("cat", "dupes/other-space.md") == " \u2003\n".encode()
+    (duplicates / "dupes/two.md").rename(duplicates / "dupes/manual.md")
+    ordinary = document("push", duplicates, "--no-detect-moves")
+    assert (ordinary["written"], ordinary["trashed"], ordinary["moves"]) == (1, 2, [])
+    assert call("cat", "dupes/manual.md") == b"Equal bytes"
+    assert (duplicates / "out-of-scope.md").read_bytes() == b"Equal bytes"
+    call("cat", "out-of-scope.md", expected=3)
+
+    # One folder child is receipted before a collaborator blocks the second destination.
+    for name, body in [("old/a.md", b"First"), ("old/b.md", b"Second"), ("ordinary.md", b"Initial")]:
+        call("put", f"partial/{name}", "--create", data=body)
+    checkout = root / f"{profile}-partial"
+    call("checkout", checkout, "--prefix", "partial")
+    (checkout / "partial/old").rename(checkout / "partial/new")
+    checkpoint = checkout / ".brain/refactor-plan.json"
+    plan = document("mv", "partial/old", "partial/new", "--dry-run")["plan"]
+    checkpoint.write_text(json.dumps(plan))
+    call("put", "partial/new/b.md", "--create", data=b"A collaborator's destination")
+    result = document("push", checkout, expected=7)
+    assert "partial/new/b.md" in str(result["refactor"]) and checkpoint.exists()
+    assert call("cat", "partial/new/a.md") == b"First"
+    assert document("stat", "partial/new/a.md")["moved_from"] == "partial/old/a.md"
+    assert call("cat", "partial/old/b.md") == b"Second"
+    (checkout / "partial/old").mkdir(exist_ok=True)
+    (checkout / "partial/new/b.md").rename(checkout / "partial/old/b.md")
+    (checkout / "partial/ordinary.md").write_bytes(b"Unpublished edit")
+    for flags in (["--dry-run"], []):
+        refusal = subprocess.run([str(cli.binary), "--profile", profile, "push", str(checkout), *flags],
+                                 capture_output=True, env=cli.env, timeout=30)
+        assert refusal.returncode == 2, (refusal.stdout, refusal.stderr)
+        assert b"partial/old/b.md -> partial/new/b.md" in refusal.stderr
+        assert b"--discard-plan" in refusal.stderr
+    assert call("cat", "partial/ordinary.md") == b"Initial"
+    assert document("push", checkout, "--discard-plan", "--dry-run") == {"saved_plan": True, "discarded": False}
+    assert checkpoint.exists()
+    assert document("push", checkout, "--discard-plan") == {"saved_plan": True, "discarded": True}
+    assert not checkpoint.exists()
+    assert call("cat", "partial/old/b.md") == b"Second"
+    assert call("cat", "partial/new/b.md") == b"A collaborator's destination"
+    assert call("cat", "partial/new/a.md") == b"First"
+    assert call("cat", "partial/ordinary.md") == b"Initial"
 
     # A stored tombstone keeps its original directory spelling after a reviewed move was prepared.
     create("spelling/source.md", "Keep my history")

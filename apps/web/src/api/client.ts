@@ -271,7 +271,7 @@ export function isTextMedia(mediaType?: string): boolean {
 }
 
 const httpApi = {
-  getCapabilities(): Promise<Pick<brains.Capabilities, "features" | "vault">> {
+  getCapabilities(): Promise<Pick<brains.Capabilities, "features" | "vault" | "limits">> {
     return request("/capabilities", {});
   },
   convertDocument(path: string, to?: string): Promise<brains.ConversionResult> {
@@ -538,10 +538,10 @@ const httpApi = {
 
   async links(
     path: string,
-    direction: "outbound" | "backlinks",
-  ): Promise<{ items: LinkItem[] }> {
+    direction: "outbound" | "backlinks", cursor?: string | null,
+  ): Promise<{ items: LinkItem[]; next_cursor?: string | null }> {
     return request(
-      `/links?path=${encodeURIComponent(path)}&direction=${direction}`,
+      `/links?path=${encodeURIComponent(path)}&direction=${direction}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`,
       {},
     );
   },

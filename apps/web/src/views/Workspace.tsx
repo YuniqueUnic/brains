@@ -32,6 +32,7 @@ import { SidebarListSkeleton } from "../components/ui/skeleton";
 import { useTrashFlow } from "./use-trash-flow";
 import { useClipboardImport } from "./use-clipboard-import";
 import { useExternalDrag } from "./use-external-drag";
+import { useWorkspaceShortcuts } from "./use-workspace-shortcuts";
 import { useMoveBatch } from "./use-move-batch";
 import { WorkspaceDialogs, type DialogState } from "./workspace-dialogs";
 import { CloudImportDialog } from "../components/upload/cloud-import-dialog";
@@ -282,15 +283,7 @@ export default function Workspace({
 
   const { rename, moveBatch } = useMoveBatch({
     entryRevision, refreshFiles, fail, requestOpen, setBatchRunning, setSelected, t,
-    editorPath: () => {
-      const current = editorRef.current;
-      return current.kind === "empty" || current.kind === "loading" ? undefined : current.path;
-    },
-    dirtyPath: () => {
-      const current = editorRef.current;
-      return current.kind === "dirty" || current.kind === "saving" || current.kind === "conflict" || current.kind === "error"
-        ? current.path : undefined;
-    },
+    editor: editorRef,
     reloadClean: path => { void openFile(path); },
   });
 
@@ -438,62 +431,17 @@ export default function Workspace({
   };
 
 
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      const meta = event.metaKey || event.ctrlKey;
-      // A modal dialog owns the keyboard: ⌘K/⌘I/⌘N must not fight it (⌘N
-      // over the new-file dialog would wipe the path being typed).
-      if (dialog || settings.open) return;
-      if (meta && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen((open) => !open);
-      } else if (meta && event.key.toLowerCase() === "i") {
-        event.preventDefault();
-        if (isMobile ? mobileTab === "info" : propertiesOpen) dismissProperties();
-        else {
-          openProperties(contextPath, true);
-          if (isMobile) setMobileTab("info");
-        }
-      } else if (meta && event.key.toLowerCase() === "n") {
-        event.preventDefault();
-        setDialog({ type: "new-document", folder: "" });
-      } else if (
-        !dialog &&
-        !paletteOpen &&
-        (event.key === "Delete" || event.key === "Backspace") &&
-        selected.size > 0
-      ) {
-        // A modal owns the keyboard: Delete here would SWAP the open confirm
-        // for the trash dialog and the next Enter would confirm the wrong
-        // thing.
-        // Batch trash from the keyboard (Backspace = the macOS delete key) —
-        // but never while typing in the editor or a form field.
-        const target = event.target as HTMLElement | null;
-        const typing =
-          target?.isContentEditable ||
-          target?.tagName === "INPUT" ||
-          target?.tagName === "TEXTAREA";
-        if (!typing) {
-          event.preventDefault();
-          treeActions.onTrash([...selected]);
-        }
-      } else if (event.key === "Escape" && !dialog && !paletteOpen && !event.defaultPrevented) {
-        // Esc belongs to the layer that consumed it first (find panel,
-        // palette, menus all preventDefault); only a "free" Esc closes the
-        // properties panel and clears the batch selection.
-        const target = event.target as HTMLElement | null;
-        const inChrome =
-          target?.isContentEditable ||
-          target?.closest("input, textarea, .cm-content, .cm-panel") != null;
-        if (!inChrome) {
-          dismissProperties();
-          setSelected(new Set());
-        }
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [propertiesOpen, contextPath, selected, treeActions, dialog, settings.open, paletteOpen, dismissProperties, openProperties, isMobile, mobileTab, setMobileTab]);
+  useWorkspaceShortcuts({
+    modal: Boolean(dialog || settings.open), paletteOpen, hasSelection: selected.size > 0,
+    togglePalette: () => setPaletteOpen(open => !open),
+    toggleProperties: () => {
+      if (isMobile ? mobileTab === "info" : propertiesOpen) dismissProperties();
+      else { openProperties(contextPath, true); if (isMobile) setMobileTab("info"); }
+    },
+    newDocument: () => setDialog({ type: "new-document", folder: "" }),
+    trashSelection: () => treeActions.onTrash([...selected]),
+    dismiss: () => { dismissProperties(); setSelected(new Set()); },
+  });
 
   const toggleSidebar = () => {
     const panel = sidebarPanel.current;

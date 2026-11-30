@@ -9,6 +9,7 @@ pub use query::{LinkRelation, LinkSelection, links};
 mod step_error;
 use crate::{ClientError, ClientResult, Library, retry::RetryPolicy};
 pub use apply::{ApplyReport, Outcome, Step, StepKind, apply};
+pub(crate) use apply::{apply_checked, move_complete};
 use brains_domain::{HexId, Scope};
 pub use brains_sdk::planner::{self, Action, Placement, Plan, Request, Snapshot};
 use catalog::Catalog;
