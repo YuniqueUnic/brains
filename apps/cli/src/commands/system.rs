@@ -199,8 +199,8 @@ pub(crate) fn export(
     format: crate::cli::TransferFormat,
     with_log: bool,
 ) -> ClientResult<i32> {
-    let vault = client
-        .capabilities()?
+    let vault = brains_client::retry::RetryPolicy::default()
+        .run(|| client.capabilities())?
         .vault
         .unwrap_or_else(|| "default".into());
     let summary = match format {

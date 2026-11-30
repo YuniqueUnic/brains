@@ -8,10 +8,12 @@ pub mod check;
 pub mod convert;
 pub mod endpoint;
 pub mod export;
+pub mod filesystem;
 pub mod import;
 pub mod library;
 pub mod local;
 pub mod okf;
+pub mod retry;
 pub mod seed;
 pub mod sync;
 #[cfg(feature = "url-import")]
@@ -45,8 +47,47 @@ impl ClientError {
         }
     }
 
+    pub(crate) fn invalid(code: &str, message: &str) -> Self {
+        Self {
+            status: 422,
+            code: Some(code.into()),
+            message: message.to_owned(),
+            current_revision: None,
+        }
+    }
+
+    fn http_io(error: reqwest::Error) -> Self {
+        let transient =
+            error.is_connect() || error.is_timeout() || error.is_body() || error.is_request();
+        let mut result = Self::transport(error.to_string());
+        if transient {
+            result.code = Some("NETWORK_UNAVAILABLE".into());
+        }
+        result
+    }
+
+    /// Only repeat failures that can clear without changing the request or
+    /// the operator's resource settings. Quota exhaustion has its own reset.
+    pub fn is_transient(&self) -> bool {
+        match self.code.as_deref() {
+            Some(
+                "EDGE_RESOURCE_LIMIT"
+                | "EDGE_TEMPORARILY_UNAVAILABLE"
+                | "NETWORK_UNAVAILABLE"
+                | "STORAGE_UNAVAILABLE"
+                | "INDEX_UNAVAILABLE"
+                | "RATE_LIMITED",
+            ) => true,
+            None => self.status == 429 || matches!(self.status, 500 | 502 | 503 | 504 | 520..=524),
+            _ => false,
+        }
+    }
+
     /// Process exit code per design §12.2.
     pub fn exit_code(&self) -> i32 {
+        if self.is_transient() {
+            return 6;
+        }
         match self.status {
             0 => 8, // network/transport
             400 | 413 | 422 | 428 => 2,
@@ -136,12 +177,36 @@ impl BrainClient {
                 message: shape.error.message,
                 current_revision: shape.error.current_revision,
             },
-            Err(_) => ClientError {
-                status,
-                code: None,
-                message: body.chars().take(300).collect(),
-                current_revision: None,
-            },
+            Err(_) => {
+                let edge = body.trim().split_once(':').and_then(|(prefix, number)| {
+                    prefix
+                        .eq_ignore_ascii_case("error code")
+                        .then(|| number.trim().parse::<u16>().ok())
+                        .flatten()
+                });
+                let (code, message) = match edge {
+                    Some(1102) => (
+                        Some("EDGE_RESOURCE_LIMIT"),
+                        "Cloudflare Worker exceeded its CPU or memory limit (error 1102)".into(),
+                    ),
+                    Some(1105) => (
+                        Some("EDGE_TEMPORARILY_UNAVAILABLE"),
+                        "Cloudflare Worker is temporarily unavailable (error 1105)".into(),
+                    ),
+                    Some(1015) => (
+                        Some("RATE_LIMITED"),
+                        "Cloudflare temporarily rate-limited the request (error 1015)".into(),
+                    ),
+                    Some(1000..=1999) => (Some("EDGE_ERROR"), body.trim().to_owned()),
+                    _ => (None, body.chars().take(300).collect()),
+                };
+                ClientError {
+                    status,
+                    code: code.map(str::to_owned),
+                    message,
+                    current_revision: None,
+                }
+            }
         }
     }
 
@@ -152,7 +217,7 @@ impl BrainClient {
         let response = request
             .header(reqwest::header::AUTHORIZATION, self.auth())
             .send()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+            .map_err(ClientError::http_io)?;
         let status = response.status().as_u16();
         if status == 401 {
             let body = response.text().unwrap_or_default();
@@ -166,9 +231,7 @@ impl BrainClient {
         response: reqwest::blocking::Response,
     ) -> ClientResult<T> {
         let status = response.status().as_u16();
-        let text = response
-            .text()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+        let text = response.text().map_err(ClientError::http_io)?;
         if status >= 400 {
             return Err(self.decode_error(status, &text));
         }
@@ -282,9 +345,7 @@ impl Library for BrainClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        let bytes = response
-            .bytes()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+        let bytes = response.bytes().map_err(ClientError::http_io)?;
         Ok((bytes.to_vec(), etag.trim_matches('"').to_owned()))
     }
 
@@ -371,9 +432,7 @@ impl Library for BrainClient {
             let text = response.text().unwrap_or_default();
             return Err(self.decode_error(status, &text));
         }
-        let bytes = response
-            .bytes()
-            .map_err(|e| ClientError::transport(e.to_string()))?;
+        let bytes = response.bytes().map_err(ClientError::http_io)?;
         Ok(bytes.to_vec())
     }
 

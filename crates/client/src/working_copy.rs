@@ -102,12 +102,7 @@ fn io(error: std::io::Error) -> ClientError {
 }
 
 fn invalid(message: &str) -> ClientError {
-    ClientError {
-        status: 422,
-        code: Some("WORKING_COPY_INVALID".into()),
-        message: message.to_owned(),
-        current_revision: None,
-    }
+    ClientError::invalid("WORKING_COPY_INVALID", message)
 }
 
 fn read_manifest(root: &Path) -> ClientResult<Manifest> {
@@ -123,14 +118,8 @@ fn read_manifest(root: &Path) -> ClientResult<Manifest> {
 }
 
 fn write_manifest(root: &Path, manifest: &Manifest) -> ClientResult<()> {
-    let path = root.join(MANIFEST_FILE);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(manifest).map_err(|e| ClientError::transport(e.to_string()))?;
-    std::fs::write(path, bytes).map_err(io)?;
-    Ok(())
+    crate::filesystem::write_json_atomic(&root.join(MANIFEST_FILE), manifest)
+        .map_err(ClientError::transport)
 }
 
 fn require_manifest(root: &Path) -> ClientResult<Manifest> {
@@ -439,155 +428,95 @@ fn merge_with_base(
 /// manifest. A rejected precondition is a conflict; never retried with a
 /// fresh revision.
 pub fn push(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientResult<PushReport> {
+    use crate::retry::{FileMutation, RetryingEndpoint};
+    let endpoint = RetryingEndpoint::new(endpoint, Default::default());
     let mut manifest = require_manifest(root)?;
-    let report = status(endpoint, root)?;
-    let mut result = PushReport::default();
-    let store: BTreeMap<_, _> = endpoint
-        .current_files()?
-        .into_iter()
-        .map(|entry| (entry.path.clone(), entry))
-        .collect();
+    let report = status(&endpoint, root)?;
     let local = local_paths(root)?;
-    for row in &report.rows {
-        let Some(local_change) = &row.local else {
-            continue;
-        };
-        let base = manifest.files.get(&row.path);
-        // Pushing against a moved base is a conflict: pull or merge first.
-        // The single safe exception is deleting a file the store also
-        // deleted — nothing to write either way.
-        if row.store.is_some()
-            && !matches!(
-                (&row.local, &row.store),
-                (Some(SideChange::Deleted), Some(SideChange::Deleted))
-            )
-        {
-            result.conflicts.push(row.path.clone());
-            continue;
-        }
-        let outcome: ClientResult<bool> = match local_change {
-            SideChange::Added => {
-                let bytes = std::fs::read(
-                    local
-                        .get(&row.path)
-                        .ok_or_else(|| invalid("added file vanished"))?,
-                )
-                .map_err(io)?;
-                if dry_run {
-                    Ok(false)
-                } else {
-                    endpoint.put(
-                        &row.path,
-                        &bytes,
-                        brains_domain::media_type_for(&row.path),
-                        crate::import::is_executable(
-                            local
-                                .get(&row.path)
-                                .ok_or_else(|| invalid("added file vanished"))?,
-                        )?,
-                        Precondition::Create,
-                    )?;
-                    manifest.files.insert(
-                        row.path.clone(),
-                        BaseEntry {
-                            revision: store
-                                .get(&row.path)
-                                .map(|entry| entry.revision.clone())
-                                .unwrap_or_default(),
-                            sha256: hash(&bytes),
-                            state: "live".into(),
-                        },
-                    );
-                    Ok(true)
-                }
-            }
-            SideChange::Modified => {
-                let Some(base) = base else {
-                    return Err(invalid(&format!(
-                        "{}: no base revision to update",
-                        row.path
-                    )));
-                };
-                let disk_path = local
-                    .get(&row.path)
-                    .ok_or_else(|| invalid("modified file vanished"))?;
-                let bytes = std::fs::read(disk_path).map_err(io)?;
-                if dry_run {
-                    Ok(false)
-                } else {
-                    let mutation = endpoint.put(
-                        &row.path,
-                        &bytes,
-                        brains_domain::media_type_for(&row.path),
-                        crate::import::is_executable(disk_path)?,
-                        Precondition::IfRevision(base.revision.clone()),
-                    )?;
-                    manifest.files.insert(
-                        row.path.clone(),
-                        BaseEntry {
-                            revision: mutation.entry.revision.clone(),
-                            sha256: hash(&bytes),
-                            state: "live".into(),
-                        },
-                    );
-                    Ok(true)
+    let mut result = PushReport::default();
+    for row in report.rows {
+        let Some(change) = row.local else { continue };
+        let path = &row.path;
+        let base = manifest.files.get(path);
+        let bytes;
+        let intent = match change {
+            SideChange::Added | SideChange::Modified => {
+                let disk = local
+                    .get(path)
+                    .ok_or_else(|| invalid("working file vanished"))?;
+                bytes = std::fs::read(disk).map_err(io)?;
+                FileMutation::Put {
+                    bytes: &bytes,
+                    media_type: brains_domain::media_type_for(path),
+                    executable: crate::import::is_executable(disk)?,
+                    base: base.map_or(Precondition::Create, |base| {
+                        Precondition::IfRevision(base.revision.clone())
+                    }),
                 }
             }
             SideChange::Deleted => {
-                let Some(base) = base else {
-                    continue;
-                };
-                if dry_run {
-                    Ok(false)
-                } else if base.state == "live" {
-                    let mutation = endpoint.trash(&row.path, &base.revision)?;
-                    manifest.files.insert(
-                        row.path.clone(),
-                        BaseEntry {
-                            revision: mutation.entry.revision.clone(),
-                            sha256: String::new(),
-                            state: "trashed".into(),
-                        },
-                    );
-                    Ok(true)
-                } else {
-                    // The store side purged the tombstone: the entry is gone
-                    // from every listing. Nothing to write; settle the local
-                    // base so the row leaves status for good.
-                    manifest.files.insert(
-                        row.path.clone(),
-                        BaseEntry {
-                            revision: String::new(),
-                            sha256: String::new(),
-                            state: "trashed".into(),
-                        },
-                    );
-                    Ok(false)
+                let base = base.ok_or_else(|| invalid("missing deletion base"))?;
+                FileMutation::Trash {
+                    base: &base.revision,
                 }
             }
         };
-        match outcome {
-            Ok(_) => match local_change {
-                SideChange::Deleted => result.trashed += 1,
-                _ => result.written += 1,
-            },
-            Err(error) if matches!(error.status, 409 | 412) => {
-                // CAS rejected: leave the row as a conflict for the next
-                // status/pull; the manifest base is untouched.
-                result.conflicts.push(row.path.clone());
-            }
-            Err(error) => {
-                // Persist what already landed so a rerun resumes instead of
-                // reporting ghost conflicts for committed paths.
-                if !dry_run {
-                    write_manifest(root, &manifest)?;
+        let entry = if row.store.is_some() {
+            // A prior push may have committed before its manifest was saved.
+            // Only adopt the identical outcome on the checkout's original base.
+            match endpoint.matching_revision(path, &intent)? {
+                Some((head, _)) => {
+                    if !dry_run {
+                        endpoint.confirm_projection(&head)?;
+                    }
+                    Some(head)
                 }
-                return Err(error);
+                None if change == SideChange::Deleted && row.store == Some(SideChange::Deleted) => {
+                    if !dry_run {
+                        manifest.files.remove(path);
+                        write_manifest(root, &manifest)?;
+                    }
+                    result.trashed += 1;
+                    continue;
+                }
+                None => {
+                    result.conflicts.push(row.path);
+                    continue;
+                }
             }
+        } else if dry_run {
+            None
+        } else {
+            match endpoint.apply(path, &intent) {
+                Ok(mutation) => Some(mutation.entry),
+                Err(error) if matches!(error.status, 409 | 410 | 412) => {
+                    result.conflicts.push(row.path);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        if let Some(head) = entry
+            && !dry_run
+        {
+            let sha256 = match intent {
+                FileMutation::Put { bytes, .. } => hash(bytes),
+                _ => String::new(),
+            };
+            manifest.files.insert(
+                path.clone(),
+                BaseEntry {
+                    revision: head.revision,
+                    sha256,
+                    state: head.state,
+                },
+            );
+            write_manifest(root, &manifest)?;
         }
-    }
-    if !dry_run {
-        write_manifest(root, &manifest)?;
+        match change {
+            SideChange::Deleted => result.trashed += 1,
+            _ => result.written += 1,
+        }
     }
     Ok(result)
 }

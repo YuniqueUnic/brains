@@ -109,11 +109,13 @@ Every mutation flows through one protocol in `brains-application`:
    current revision.
 5. **Project to index** (best effort): upsert searchable rows or delete them
    for tombstones. Index state (`ready`/`building`) is reported with every
-   mutation, and `X-Operation-ID` makes retries idempotent.
+   mutation. `X-Operation-ID` is recorded on the revision for tracing. The server does not deduplicate writes by operation ID. Sync retries the original revision precondition. If the response was lost, the client checks the published HEAD, its operation ID, immutable parent and intended content or action before accepting the write. A permanent purge deliberately erases the path’s incarnation; coordinate purges with active synchronization.
 
 Reads never touch locks: `GET` returns HEAD + revision content with a strong
 ETag (`"revision-hex"`); conditional `GET` honors `If-None-Match` with a weak
 comparison and answers `304`.
+
+Sync checkpoints each completed path. A failed request can leave a blob or immutable revision before the conditional HEAD update, or a new HEAD before lexical indexing or the local checkpoint. Content, media type and executable mode are published together in one revision. Trash publishes a tombstone. Restoring a trashed file before writing different content can involve two revisions. A rerun compares both HEADs with the last checkpoint, adopts verified matching outcomes, and repairs pending lexical rows through administrator reindex pages when needed. Concurrent conflicting changes remain visible. A plain 1102, transient rate limit or unavailable gateway triggers at most three retries of the failing operation. When those attempts are exhausted, the CLI exits with code 6 and reports the path to resume.
 
 ## Index as a projection
 

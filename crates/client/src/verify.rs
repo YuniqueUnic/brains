@@ -22,6 +22,11 @@ pub fn verify_current(
     first: &dyn FileEndpoint,
     second: &dyn FileEndpoint,
 ) -> ClientResult<VerifyReport> {
+    let adapters = [first, second]
+        .map(|endpoint| crate::retry::RetryingEndpoint::new(endpoint, Default::default()));
+    let [first, second] = adapters
+        .each_ref()
+        .map(|endpoint| endpoint as &dyn FileEndpoint);
     let before = [first.current_files()?, second.current_files()?];
     let maps = before.each_ref().map(|entries| {
         entries
