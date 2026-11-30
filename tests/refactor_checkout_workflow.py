@@ -63,8 +63,10 @@ def exercise_checkout_refactor(cli, profile, root):
     (files / "new").mkdir()
     (files / "a.md").rename(files / "new/one.md")
     (files / "b.md").rename(files / "two.md")
-    (files / "index.md").write_text("Unpublished paragraph.\n" + (files / "index.md").read_text())
-    (files / "fresh.md").write_text("[A](a.md#alpha)\n")
+    # An editor can prepend a CRLF line to a tracked LF note, or create a wholly CRLF note.
+    index = files / "index.md"
+    index.write_bytes(b"Unpublished paragraph.\r\n" + index.read_bytes())
+    (files / "fresh.md").write_bytes(b"[A](a.md#alpha)\r\n")
     moves = [{"source": "work/a.md", "target": "work/new/one.md", "reason": "identical content"},
              {"source": "work/b.md", "target": "work/two.md", "reason": "identical content"}]
     assert document("status", checkout)["moves"] == moves
@@ -75,9 +77,11 @@ def exercise_checkout_refactor(cli, profile, root):
     assert call("cat", "work/index.md").startswith(b"[A]")
     result = document("push", checkout)
     assert result["moves"] == moves and not result["conflicts"]
-    assert (files / "new/one.md").read_text() == "# Alpha\n[B](../two.md#beta)\n"
-    assert call("cat", "work/index.md") == b"Unpublished paragraph.\n[A](new/one.md#alpha) [B](/work/two.md#beta)\n"
-    assert call("cat", "work/fresh.md") == (files / "fresh.md").read_bytes() == b"[A](new/one.md#alpha)\n"
+    assert (files / "new/one.md").read_bytes() == b"# Alpha\n[B](../two.md#beta)\n"
+    assert call("cat", "work/index.md") == index.read_bytes() == (
+        b"Unpublished paragraph.\r\n[A](new/one.md#alpha) [B](/work/two.md#beta)\n"
+    )
+    assert call("cat", "work/fresh.md") == (files / "fresh.md").read_bytes() == b"[A](new/one.md#alpha)\r\n"
     assert call("cat", "external.md") == b"[A](/work/new/one.md#alpha)\n"
     assert not document("status", checkout)["rows"]
     assert not document("push", checkout)["moves"]
@@ -99,7 +103,7 @@ def exercise_checkout_refactor(cli, profile, root):
     cli.put(profile, "recover/new.md", destination_edit)
     assert not document("pull", tracked)["conflicts"]
     repaired = tracked / "recover/ref.md"
-    repaired.write_text(repaired.read_text().replace("(old.md)", "(new.md)"))
+    repaired.write_bytes(repaired.read_bytes().replace(b"(old.md)", b"(new.md)"))
     assert document("push", tracked)["reconciled"] == ["recover/ref.md"]
     assert call("cat", "recover/ref.md") == b"Another author's paragraph.\n[old](new.md)\n"
     assert call("cat", "recover/new.md") == (tracked / "recover/new.md").read_bytes() == destination_edit

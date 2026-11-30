@@ -3,7 +3,7 @@
 //! feature the command reports `conversion: unavailable` (exit 9) — it never
 //! silently stores less than promised.
 
-use brains_client::{ClientError, ClientResult, Library};
+use brains_client::{ClientResult, Library};
 
 pub(crate) fn convert(client: &dyn Library, path: &str, to: Option<&str>) -> ClientResult<i32> {
     if client.capabilities()?.features.get("remote_conversion") == Some(&true) {
@@ -13,6 +13,7 @@ pub(crate) fn convert(client: &dyn Library, path: &str, to: Option<&str>) -> Cli
     }
     #[cfg(feature = "convert")]
     {
+        use brains_client::ClientError;
         use brains_ports::DocumentConverter;
         // Xberg's async pipeline needs a real tokio context; the rest of the
         // Library flow stays outside it, including blocking HTTP operations.
