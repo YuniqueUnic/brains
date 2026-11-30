@@ -85,7 +85,7 @@ pub fn template_version(path: &str, desired: &str, sha256: &str) -> TemplateVers
     }
 }
 
-/// SHA-256 of exact template bytes in published tags, keyed by vault path.
+/// SHA-256 of released template bytes, including the CRLF notes embedded in Windows v0.9.1.
 /// Release checklist: append the previous digest under its path when a shipped template changes.
 /// A digest from another file never authorizes replacement.
 fn previously_shipped(path: &str, sha256: &str) -> bool {
@@ -93,18 +93,25 @@ fn previously_shipped(path: &str, sha256: &str) -> bool {
         "README.md" => &[
             "1f3ee1794a2032ef47ec7548fbca6662a1c3f3a786127db0f4204849ced3d3a9", // v0.3.0–v0.6.0
             "4301448f258b5b3b1a2e0e712992739a06b8513f1737e4ad8dd3865aa8cd3fd4", // v0.6.1–v0.9.1
+            "99ed27324dba643368081f666af4ecbadd09fb37eafb60382235ccb62d22b4ac", // released Windows CRLF
         ],
         "docs/ai-guide.md" => &[
             "e7794abafcbb31bf7f11cb362857c9e4b6ac025299767e811e84022e342cc092", // v0.3.0–v0.4.0
             "d7817ffaad7ebec5a5156cabc30f672e5e0f6311b7d29d0c3557338086054717", // v0.5.0–v0.9.1
+            "240281f06b06060e42fffb32c684bf88ef9703a4c0db750ee8e3d7591c6f1484", // released Windows CRLF
         ],
         "docs/brains-guide.md" => &[
             "77774ba972053593ad112509309acb55db7f5a731d131fb022919b4c46946d28", // v0.3.0–v0.6.0
             "3523d802ee5801a697b8cb9e91802119e65a541416f1c3d89cda432cb0124d31", // v0.6.1–v0.9.1
+            "9334a8e49dcb3f7e2e9d305497c55b2e61b15af0bc245b35ea7b6f5eb950c4bd", // released Windows CRLF
         ],
         "docs/memory-writing.md" => &[
             "ca4b60ca3bc04c6789b0dd767e454dcf7f7654e460326fddf55974cc2099b9a4", // v0.3.0–v0.4.0
             "ac6e58dd54153718ee857ff287370c88dfa846ce75a3fcfd916720944e469d8a", // v0.5.0–v0.9.1
+            "97cf18dfb01fb0ef81949c9bd4d57e5e7dd2ceca379973d3695e71e8a9517d13", // released Windows CRLF
+        ],
+        "inbox/README.md" => &[
+            "a8da4b93dd09dd792952b13242d60b813c0265cf4a3a57ee8ab0840f6806f23d", // released Windows CRLF
         ],
         _ => &[],
     };

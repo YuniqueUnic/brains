@@ -102,6 +102,10 @@ class LocalWorkflows(unittest.TestCase):
             for profile, release in [("local", "v0.3.0"), ("remote", "v0.9.1")]:
                 with self.subTest(profile=profile):
                     old = (REPO / "tests" / "fixtures" / "seed" / f"README-{release}.md").read_bytes()
+                    self.assertNotIn(b"\r", old)
+                    if profile == "remote":
+                        # Windows v0.9.1 embedded uniform CRLF in the released executables.
+                        old = old.replace(b"\n", b"\r\n")
                     edited = "docs/ai-guide.md"
                     wrong_path = "docs/brains-guide.md"
                     deleted = "docs/memory-writing.md"
@@ -128,6 +132,15 @@ class LocalWorkflows(unittest.TestCase):
                     cli(profile, "cat", deleted, expected=3)
                     self.assertIn(b"0 refreshed", cli(profile, "seed", "--refresh"))
                     self.assertEqual(heads(), after)
+                    if profile == "remote":
+                        self.assertNotIn(b"\r", cli(profile, "cat", "README.md"))
+                        mixed = old.replace(b"\r\n", b"\n", 1)
+                        cli.put(profile, "README.md", mixed)
+                        edited_revision = cli.stat(profile, "README.md")["revision"]
+                        self.assertIn(b"kept (edited by you) README.md", cli(profile, "seed", "--refresh"))
+                        self.assertEqual(cli.stat(profile, "README.md")["revision"], edited_revision)
+                        self.assertEqual(cli(profile, "cat", "README.md"), mixed)
+
 
     def test_build_identity_is_reported_by_the_running_instance(self):
         """Given CLI/server binaries, version and instance reports agree without starting on --version."""
