@@ -13,7 +13,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
-import time
 import unittest
 
 from cli_support import CLI_BIN, SERVER_BIN, Cli, REPO, exercise_repeated_relations, native_server
@@ -436,15 +435,20 @@ class LocalWorkflows(unittest.TestCase):
         self.assertIn(b"0 seeded", cli("local", "seed"))
 
     def test_given_saved_folder_moves_when_applying_and_resuming_only_reviewed_revisions_change(self):
-        from refactor_workflow import exercise_reviewed_move
-        for key in ("TMPDIR", "TMP", "TEMP"):
-            self.cli.env[key] = str(self.root)
-        exercise_reviewed_move(self.cli, "local", self.root)
+        from refactor_workflow import exercise_folder_moves_redirects_and_copy_recovery
+        exercise_folder_moves_redirects_and_copy_recovery(self.cli, "local", self.root)
         with native_server(self.root, self.root / "move-server", "reviewed") as (url, token):
             self.cli.remote("remote", url, token)
-            exercise_reviewed_move(self.cli, "remote", self.root, (url, token))
+            exercise_folder_moves_redirects_and_copy_recovery(self.cli, "remote", self.root, (url, token))
 
-    def test_remote_partial_move_keeps_partial_exit_contract(self):
+    def test_late_backlinks_shadowed_targets_and_concurrent_replay(self):
+        from refactor_workflow import exercise_late_links_and_concurrent_replay
+        exercise_late_links_and_concurrent_replay(self.cli, "local", self.root)
+        with native_server(self.root, self.root / "late-server", "late") as (url, token):
+            self.cli.remote("remote", url, token)
+            exercise_late_links_and_concurrent_replay(self.cli, "remote", self.root)
+
+    def test_http_partial_move_and_killed_cli_resume_without_duplicate_copies(self):
         """A real copy followed by a 409 or process interruption resumes without copying twice."""
         from refactor_workflow import exercise_refactor_recovery
         exercise_refactor_recovery(self.root)

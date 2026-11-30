@@ -978,6 +978,7 @@ name = "brains-format"
 version = "0.9.2"
 dependencies = [
  "brains-domain",
+ "percent-encoding",
  "pulldown-cmark",
  "serde",
  "serde-saphyr",

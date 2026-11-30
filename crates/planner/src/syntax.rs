@@ -27,6 +27,39 @@ pub(crate) fn destinations(text: &str, mut visit: impl FnMut(&str, Option<Range<
     }
 }
 
+/// Metadata links are rendered as links but their YAML source is never rewritten.
+/// An escaped scalar or alias without a literal spelling points to the links field.
+pub(crate) fn metadata_links(text: &str, mut visit: impl FnMut(&str, usize)) {
+    let (Some(yaml), _) = split_frontmatter(text) else {
+        return;
+    };
+    let offset = yaml.as_ptr() as usize - text.as_ptr() as usize;
+    let links = brains_format::frontmatter::parse(yaml).links;
+    let field = yaml
+        .split_inclusive('\n')
+        .scan(0usize, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some((start, line))
+        })
+        .find(|(_, line)| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim().trim_matches(['\'', '"']) == "links")
+        })
+        .map_or(0, |(at, _)| at);
+    for target in links {
+        let start = yaml[field..].find(&target).map_or(field, |at| field + at);
+        visit(&target, offset + start);
+    }
+}
+
+pub(crate) fn readable_links(text: &str, mut visit: impl FnMut(&str, usize)) {
+    destinations(text, |url, range, at| {
+        visit(url, range.map_or(at, |r| r.start))
+    });
+    metadata_links(text, visit);
+}
+
 /// Locate the source spelling of the first decoded '#', including its escape or entity.
 pub(crate) fn fragment<'a>(raw: &'a str, decoded: &str) -> Option<&'a str> {
     if !decoded.contains('#') {

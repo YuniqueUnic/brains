@@ -108,15 +108,6 @@ pub(crate) fn put(
     Ok(0)
 }
 
-pub(crate) fn rm(client: &dyn Library, path: &str, if_revision: &str) -> ClientResult<i32> {
-    let result = client.delete(path, if_revision, None)?;
-    println!(
-        "trashed gen={} rev={}",
-        result.entry.generation, result.entry.revision
-    );
-    Ok(0)
-}
-
 pub(crate) fn history(client: &dyn Library, path: &str, json: bool) -> ClientResult<i32> {
     let mut cursor: Option<String> = None;
     loop {

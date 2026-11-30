@@ -1,6 +1,16 @@
 /* tslint:disable */
 /* eslint-disable */
 
+/**
+ * A file-list snapshot shared by every link rendered in a Markdown surface.
+ */
+export class VaultReferences {
+    free(): void;
+    [Symbol.dispose](): void;
+    constructor(paths: string);
+    resolve(source: string, target: string): string | undefined;
+}
+
 export function apply_rewrite(rewrite: string, text: string): string;
 
 export function next_move(operation: string, step: string, source: string, target: string): string;
@@ -13,10 +23,13 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_vaultreferences_free: (a: number, b: number) => void;
     readonly apply_rewrite: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly next_move: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly next_rewrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly plan_refactor: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly vaultreferences_new: (a: number, b: number, c: number) => void;
+    readonly vaultreferences_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;

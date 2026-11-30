@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PLAN_VERSION: u32 = 1;
-pub use references::referrers;
+pub use references::{Backlinks, referrers, remaining_backlinks};
 pub use resume::{NextStep, Receipt};
 pub use rewrite::{Edit, Rewrite, RewriteBase, Warning, WarningKind};
 
@@ -112,6 +112,8 @@ pub struct Review {
 pub enum Plan {
     Move {
         review: Review,
+        #[serde(default = "enabled")]
+        update_links: bool,
         placement: ResolvedPlacement,
         moves: Vec<FileMove>,
     },
@@ -158,6 +160,7 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
             )?;
             Plan::Move {
                 review: review(rewrites, warnings),
+                update_links: *update_links,
                 placement: expansion.placement,
                 moves: expansion.moves,
             }

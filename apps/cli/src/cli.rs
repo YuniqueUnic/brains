@@ -591,7 +591,7 @@ pub(crate) fn run() -> i32 {
             content_type,
             operation_id,
         ),
-        Command::Rm(args) => commands::refactor::remove(client, args),
+        Command::Rm(args) => commands::refactor::remove(client, &connection, args),
         Command::History { path, json } => commands::files::history(client, &path, json),
         Command::Show {
             path,
@@ -635,7 +635,7 @@ pub(crate) fn run() -> i32 {
             target,
             if_revision,
         } => commands::files::copy(client, &source, &target, &if_revision),
-        Command::Mv(args) => commands::refactor::move_files(client, args),
+        Command::Mv(args) => commands::refactor::move_files(client, &connection, args),
         Command::Diff { path, from, to } => commands::files::diff(client, &path, &from, &to),
         Command::Reindex { all_pages, limit } => {
             commands::system::reindex(client, all_pages, limit)

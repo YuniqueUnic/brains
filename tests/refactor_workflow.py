@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import subprocess
 import threading
@@ -16,7 +15,41 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cli_support import Cli, native_server
 
 
-def exercise_reviewed_move(cli, profile, root, endpoint=None):
+def save_review(cli, profile, root, *args):
+    envelope = json.loads(cli(profile, *args, "--dry-run", "--json"))
+    assert envelope["format"] == "brains-refactor-preview-v1"
+    plan = envelope["plan"]
+    path = root / (plan["review"]["operation_id"] + ".json")
+    path.write_text(json.dumps(envelope))
+    return plan, path
+
+
+def transfer_step(endpoint, plan, action):
+    url, token = endpoint
+    step = plan["moves"][0]
+    operation = plan["review"]["operation_id"]
+    request = urllib.request.Request(
+        url + "/api/v1/" + action,
+        data=json.dumps(
+            {
+                "source": step["source"],
+                "target": step["target"],
+                "expected_source_revision": step["base_revision"],
+                "operation_id": operation,
+            }
+        ).encode(),
+        headers={
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+
+def exercise_folder_moves_redirects_and_copy_recovery(
+    cli, profile, root, endpoint=None
+):
     def call(*a, **kw):
         return cli(profile, *a, **kw)
 
@@ -27,11 +60,7 @@ def exercise_reviewed_move(cli, profile, root, endpoint=None):
         return cli.stat(profile, path)
 
     def reviewed(*args):
-        envelope = json.loads(call(*args, "--dry-run", "--json"))
-        p = envelope["plan"]
-        name = root / (p["review"]["operation_id"] + ".json")
-        name.write_text(json.dumps(envelope))
-        return p, name
+        return save_review(cli, profile, root, *args)
 
     def applied(cmd, name, expected=0):
         return json.loads(call(cmd, "--plan", name, "--json", expected=expected))
@@ -99,35 +128,22 @@ def exercise_reviewed_move(cli, profile, root, endpoint=None):
         partial["steps"][-1]["status"] == "failed"
         and call("cat", "renamed.md") == b"# Delta\n"
     )
-    call("rm", "renamed.md", "--redirect", "guide.md")
+    call(
+        "rm",
+        "renamed.md",
+        "--redirect",
+        "guide.md",
+        "--if-revision",
+        stat("renamed.md")["revision"],
+    )
     assert call("cat", "late.md") == b"[new](guide.md)\n"
     assert call("cat", "second-link.md") == b"[d](/guide.md)\n"
     call("cat", "renamed.md", expected=3)
     # Prove restart after only a target copy using the real HTTP primitives.
     if endpoint:
-        url, token = endpoint
         create("half.md", b"# Half\n")
         p, fn = reviewed("mv", "half.md", "whole.md")
-        op = p["review"]["operation_id"]
-        step = p["moves"][0]
-        body = json.dumps(
-            {
-                "source": "half.md",
-                "target": "whole.md",
-                "expected_source_revision": step["base_revision"],
-                "operation_id": op,
-            }
-        ).encode()
-        req = urllib.request.Request(
-            url + "/api/v1/copy",
-            data=body,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-            },
-        )
-        with urllib.request.urlopen(req) as reply:
-            assert json.load(reply)["copied"]
+        assert transfer_step(endpoint, p, "copy")["copied"]
         copied = stat("whole.md")["revision"]
         assert applied("mv", fn)["steps"][0]["status"] == "applied"
         assert applied("mv", fn)["steps"][0]["status"] == "already_applied"
@@ -238,15 +254,28 @@ def exercise_refactor_recovery(root):
     )
     os.chmod(data / "auth.json", 0o600)
     cli = Cli(root)
-    cli.env["TMPDIR"] = str(root)
-    cli.env["TMP"] = str(root)
-    cli.env["TEMP"] = str(root)
     with native_server(root, data, "advanced") as (url, token):
         cli.remote("root", url, token)
         cli.remote("scoped", url, scoped)
         cli("scoped", "put", "team/note.md", "--create", data=b"# Note\n")
         cli("scoped", "mv", "team/note.md", "team/renamed.md", "--no-update-links")
-        cli("scoped", "rm", "team/renamed.md", "--force")
+        pin = cli.stat("scoped", "team/renamed.md")["revision"]
+        denied = subprocess.run(
+            [
+                str(cli.binary),
+                "--profile",
+                "scoped",
+                "rm",
+                "team/renamed.md",
+                "--if-revision",
+                pin,
+            ],
+            env=cli.env,
+            capture_output=True,
+        )
+        assert denied.returncode == 4 and b"BACKLINK_SCAN_INCOMPLETE" in denied.stderr
+        cli("scoped", "rm", "team/renamed.md", "--force", expected=2)
+        cli("scoped", "rm", "team/renamed.md", "--force", "--if-revision", pin)
         for number, (source, target) in enumerate(
             [
                 ("old note.md", "old%20note.md"),
@@ -273,7 +302,15 @@ def exercise_refactor_recovery(root):
                 alias = "proxy-" + name
                 cli.remote(alias, proxy, token)
                 proc = subprocess.Popen(
-                    [str(cli.binary), "--profile", alias, "mv", source, target],
+                    [
+                        str(cli.binary),
+                        "--profile",
+                        alias,
+                        "mv",
+                        source,
+                        target,
+                        "--json",
+                    ],
                     env=cli.env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -282,12 +319,17 @@ def exercise_refactor_recovery(root):
                 assert cut.wait(10)
                 if pause:
                     proc.kill()
-                _, diagnostic = proc.communicate(timeout=15)
-                if not pause:
+                output, diagnostic = proc.communicate(timeout=15)
+                if pause:
+                    # The process died before it could emit its final report.
+                    [saved] = (cli.config.parent / "refactors").glob(
+                        "*/" + ids[0] + "-*.json"
+                    )
+                else:
                     assert proc.returncode == 7, diagnostic
-                match = re.search(r"Recovery plan: bsx mv --plan (.+)", diagnostic)
-                assert match, diagnostic
-                saved = Path(match[1])
+                    saved = Path(json.loads(output)["recovery_file"])
+                if os.name != "nt":
+                    assert saved.stat().st_mode & 0o777 == 0o600
                 assert (
                     saved.is_file()
                     and json.loads(saved.read_text())["review"]["operation_id"]
@@ -313,32 +355,117 @@ def exercise_refactor_recovery(root):
         )
         saved = root / "tombstone.json"
         saved.write_text(json.dumps(preview))
-        step = preview["plan"]["moves"][0]
-        op = preview["plan"]["review"]["operation_id"]
-        from urllib.request import urlopen, Request
-
-        req = Request(
-            url + "/api/v1/move",
-            data=json.dumps(
-                {
-                    "source": step["source"],
-                    "target": step["target"],
-                    "expected_source_revision": step["base_revision"],
-                    "operation_id": op,
-                }
-            ).encode(),
-            headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-            },
+        assert transfer_step((url, token), preview["plan"], "move")["source_trashed"]
+        cli(
+            "root",
+            "rm",
+            "moved-target.md",
+            "--force",
+            "--if-revision",
+            cli.stat("root", "moved-target.md")["revision"],
         )
-        with urlopen(req) as res:
-            assert json.load(res)["source_trashed"]
-        cli("root", "rm", "moved-target.md", "--force")
         result = json.loads(cli("root", "mv", "--plan", saved, "--json", expected=5))
         assert [x["status"] for x in result["steps"]] == ["failed", "pending"] and cli(
             "root", "cat", "later.md"
         ) == b"[x](deleted-target.md)\n"
     print(
         "Scoped no-update move and forced trash; encoded, root-fallback and short-name live backlink protection; 409 and killed-process recovery from the actual copy; and a trashed move target blocking dependent rewrites all passed."
+    )
+
+
+def exercise_late_links_and_concurrent_replay(cli, profile, root):
+    def call(*args, **kwargs):
+        return cli(profile, *args, **kwargs)
+
+    def create(path, text):
+        call("put", path, "--create", data=text.encode())
+
+    create("deadline.md", "original")
+    create("known.md", "[old](deadline.md)")
+    _, saved = save_review(cli, profile, root, "mv", "deadline.md", "rescheduled.md")
+    create("late.md", "[late](deadline.md)")
+    result = json.loads(call("mv", "--plan", saved, "--json", expected=7))
+    assert result["remaining_backlinks"] == {
+        "deadline.md": {"late.md": [1]}
+    } and result["recovery_file"] == str(saved)
+    cli.put(profile, "late.md", b"[late](rescheduled.md)")
+    cli.put(profile, "rescheduled.md", b"independent change")
+    head = cli.stat(profile, "rescheduled.md")["revision"]
+    assert not json.loads(call("mv", "--plan", saved, "--json"))["remaining_backlinks"]
+    assert cli.stat(profile, "rescheduled.md")["revision"] == head
+
+    create("pinned.md", "first")
+    old = cli.stat(profile, "pinned.md")["revision"]
+    cli.put(profile, "pinned.md", b"second")
+    call("rm", "pinned.md", expected=2)
+    call("rm", "pinned.md", "--force", expected=2)
+    call("rm", "pinned.md", "--force", "--if-revision", old, expected=5)
+    assert call("cat", "pinned.md") == b"second"
+
+    create("draft.md", "moving")
+    create("dest.md", "root destination")
+    create("projects/ref.md", "[original](dest.md)")
+    plan, shadow = save_review(cli, profile, root, "mv", "draft.md", "projects/dest.md")
+    assert plan["review"]["rewrites"][0]["edits"][0]["after"] == "../dest.md"
+    create("projects/late.md", "[original](dest.md)")
+    assert json.loads(call("mv", "--plan", shadow, "--json", expected=7))[
+        "remaining_backlinks"
+    ] == {"dest.md": {"projects/late.md": [1]}}
+    assert call("cat", "projects/ref.md") == b"[original](../dest.md)"
+
+    create("team-topic.md", "topic")
+    create("metadata.md", "---\nlinks:\n  Related: ./team-topic.md\n---\nBody")
+    blocked = json.loads(call("rm", "team-topic.md", "--json", expected=5))
+    assert blocked["backlinks"] == {"metadata.md": [3]}
+    plan, metadata = save_review(
+        cli, profile, root, "mv", "team-topic.md", "topic-new.md"
+    )
+    assert any(
+        w["kind"] == "frontmatter_link" and w["line"] == 3
+        for w in plan["review"]["warnings"]
+    )
+    assert json.loads(call("mv", "--plan", metadata, "--json", expected=7))[
+        "remaining_backlinks"
+    ] == {"team-topic.md": {"metadata.md": [3]}}
+
+    create("single.md", "unique")
+    create("alias.md", "[alias](single#top)")
+    plan, duplicate = save_review(cli, profile, root, "mv", "single.md", "parallel.md")
+    corrupt = json.loads(json.dumps(plan))
+    corrupt["review"]["rewrites"][0]["result_sha256"] = "0" * 64
+    call("mv", "--plan", "-", "--json", data=json.dumps(corrupt).encode(), expected=2)
+    recovery = cli.config.parent / "refactors"
+    assert not list(recovery.glob("*/" + corrupt["review"]["operation_id"] + "-*.json"))
+    assert call("cat", "single.md") == b"unique"
+    processes = [
+        subprocess.Popen(
+            [
+                str(cli.binary),
+                "--profile",
+                profile,
+                "mv",
+                "--plan",
+                str(duplicate),
+                "--json",
+            ],
+            env=cli.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(2)
+    ]
+    results = [(p, p.communicate(timeout=90)) for p in processes]
+    assert any(p.returncode == 0 for p, _ in results)
+    for p, (output, error) in results:
+        assert (
+            p.returncode in (0, 5, 7)
+            or profile == "local"
+            and p.returncode == 6
+            and b"in use" in error
+        ), (output, error)
+    assert call("cat", "alias.md") == b"[alias](parallel.md#top)"
+    assert len(call("history", "parallel.md", "--json").splitlines()) == 1
+    assert (
+        json.loads(call("mv", "--plan", duplicate, "--json"))["steps"][0]["status"]
+        == "already_applied"
     )

@@ -1,4 +1,4 @@
-import init, { apply_rewrite, next_move, next_rewrite, plan_refactor } from "./generated/planner.js";
+import init, { apply_rewrite, next_move, next_rewrite, plan_refactor, VaultReferences } from "./generated/planner.js";
 
 export type Snapshot = {
   path: string;
@@ -27,7 +27,7 @@ export type Warning = {
 };
 export type Review = { version: number; vault: string; operation_id: string; rewrites: Rewrite[]; warnings: Warning[] };
 export type Plan =
-  | { kind: "move"; review: Review; placement: "exact" | "into"; moves: FileMove[] }
+  | { kind: "move"; review: Review; placement: "exact" | "into"; update_links?: boolean; moves: FileMove[] }
   | { kind: "redirect"; review: Review; redirect: { source: string; base_revision: string; replacement: string; replacement_revision: string } };
 export type Receipt = {
   path: string; revision: string; parent?: string | null; action: "copy" | "put" | "trash" | "restore";
@@ -67,4 +67,10 @@ export async function nextMove(operation: string, step: FileMove, source: Receip
 export async function nextRewrite(operation: string, rewrite: Rewrite, moved: FileMove | null, history: Receipt[]): Promise<NextStep> {
   await initializePlanner();
   return JSON.parse(next_rewrite(operation, JSON.stringify(rewrite), JSON.stringify(moved), JSON.stringify(history))) as NextStep;
+}
+
+
+/** Initialize once at application startup before rendering synchronous Markdown links. */
+export function vaultReferenceIndex(paths: readonly string[]) {
+  return new VaultReferences(JSON.stringify(paths));
 }

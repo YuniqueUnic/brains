@@ -1,4 +1,9 @@
-use super::{evidence::*, live_referrers, scopes, vault_name};
+use super::{
+    evidence::*,
+    live_referrers, remaining_backlinks, scopes,
+    step_error::{StepError, StepResult, conflict, retry_step},
+    vault_name,
+};
 use crate::{
     ClientError, ClientResult, Library, Precondition, TransferKind,
     endpoint::FileEndpoint,
@@ -35,18 +40,21 @@ impl Outcome {
     pub fn complete(&self) -> bool {
         matches!(self, Self::Applied | Self::AlreadyApplied)
     }
-    fn failed(error: ClientError) -> Self {
-        let exit_code = if error.code.as_deref() == Some("PARTIAL_MOVE") {
-            7
-        } else {
-            error.exit_code()
+    fn failed(error: StepError) -> Self {
+        let (code, message, exit_code) = match error {
+            StepError::Partial(message) => ("PARTIAL_MOVE".into(), message, 7),
+            StepError::Conflict { path, reason } => {
+                ("REVISION_CONFLICT".into(), format!("{path}: {reason}"), 5)
+            }
+            StepError::Transport(e) => (
+                e.code.clone().unwrap_or_else(|| "REQUEST_FAILED".into()),
+                e.to_string(),
+                e.exit_code(),
+            ),
         };
         Self::Failed {
-            code: error
-                .code
-                .clone()
-                .unwrap_or_else(|| "REQUEST_FAILED".into()),
-            message: error.to_string(),
+            code,
+            message,
             exit_code,
         }
     }
@@ -64,15 +72,25 @@ pub struct Step {
 pub struct ApplyReport {
     pub operation_id: String,
     pub steps: Vec<Step>,
+    pub remaining_backlinks: BTreeMap<String, brains_sdk::planner::Backlinks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_error: Option<Outcome>,
 }
 impl ApplyReport {
     pub fn exit_code(&self) -> i32 {
+        if let Some(Outcome::Failed { exit_code, .. }) = &self.verification_error {
+            return *exit_code;
+        }
         let mut codes = self.steps.iter().filter_map(|s| match s.outcome {
             Outcome::Failed { exit_code, .. } => Some(exit_code),
             _ => None,
         });
         if self.steps.iter().all(|s| s.outcome.complete()) {
-            return 0;
+            return if self.remaining_backlinks.is_empty() {
+                0
+            } else {
+                7
+            };
         }
         if codes.clone().any(|c| c == 6) {
             return 6;
@@ -87,7 +105,7 @@ impl ApplyReport {
         kind: StepKind,
         path: &str,
         target: Option<&str>,
-        result: ClientResult<Outcome>,
+        result: StepResult<Outcome>,
     ) -> bool {
         let outcome = result.unwrap_or_else(Outcome::failed);
         let complete = outcome.complete();
@@ -106,7 +124,7 @@ fn move_file(
     m: &FileMove,
     op: &HexId,
     visible: &[Scope],
-) -> ClientResult<Outcome> {
+) -> StepResult<Outcome> {
     let source = head(client, &m.source)?.map(receipt).transpose()?;
     let choose = || {
         decision(client, &m.target, |history| {
@@ -116,7 +134,7 @@ fn move_file(
     let result = match choose()?.0 {
         NextStep::Complete => return Ok(Outcome::AlreadyApplied),
         NextStep::Conflict { reason } => return Err(conflict(&m.source, &reason)),
-        NextStep::CopiedWithConflict { reason } => return Err(partial(&reason)),
+        NextStep::CopiedWithConflict { reason } => return Err(StepError::Partial(reason)),
         NextStep::TrashSource { if_revision } => {
             namespace(client, &m.target, visible)?;
             client
@@ -125,45 +143,43 @@ fn move_file(
         }
         NextStep::Transfer => {
             namespace(client, &m.target, visible)?;
-            client
-                .transfer(
-                    TransferKind::Move,
-                    TransferBody {
-                        source: m.source.clone(),
-                        target: m.target.clone(),
-                        expected_source_revision: m.base_revision.to_string(),
-                        operation_id: op.to_string(),
-                    },
-                )
-                .and_then(|r| {
-                    if r.partial || !r.copied || !r.source_trashed {
-                        return Err(partial(&r.error.map_or_else(
-                            || "target copied; source not trashed".into(),
-                            |e| e.message,
-                        )));
-                    }
-                    Ok(())
-                })
+            match client.transfer(
+                TransferKind::Move,
+                TransferBody {
+                    source: m.source.clone(),
+                    target: m.target.clone(),
+                    expected_source_revision: m.base_revision.to_string(),
+                    operation_id: op.to_string(),
+                },
+            ) {
+                Ok(r) if r.partial || !r.copied || !r.source_trashed => {
+                    return Err(StepError::Partial(r.error.map_or_else(
+                        || "target copied; source not trashed".into(),
+                        |e| e.message,
+                    )));
+                }
+                result => result.map(|_| ()),
+            }
         }
         _ => {
-            return Err(ClientError::invalid(
-                "INVALID_PLAN",
-                "unexpected move decision",
-            ));
+            return Err(ClientError::invalid("INVALID_PLAN", "unexpected move decision").into());
         }
     };
     if let Err(e) = result {
-        if matches!(e.status, 409 | 412) && e.code.as_deref() != Some("PARTIAL_MOVE") {
+        if matches!(e.status, 404 | 409 | 410 | 412) {
             let actual = head(client, &m.source)?.map(receipt).transpose()?;
-            if decision(client, &m.target, |history| {
+            match decision(client, &m.target, |history| {
                 m.next(op, actual.as_ref(), history)
             })?
-            .0 == NextStep::Complete
+            .0
             {
-                return Ok(Outcome::AlreadyApplied);
+                NextStep::Complete => return Ok(Outcome::AlreadyApplied),
+                NextStep::Conflict { reason } => return Err(conflict(&m.source, &reason)),
+                NextStep::CopiedWithConflict { reason } => return Err(StepError::Partial(reason)),
+                _ => {}
             }
         }
-        return Err(e);
+        return Err(e.into());
     }
     Ok(Outcome::Applied)
 }
@@ -173,7 +189,7 @@ struct Prepared<'a> {
     result: String,
     dependencies: BTreeSet<&'a str>,
 }
-fn rewrite_note(client: &dyn Library, plan: &Plan, note: &Prepared<'_>) -> ClientResult<Outcome> {
+fn rewrite_note(client: &dyn Library, plan: &Plan, note: &Prepared<'_>) -> StepResult<Outcome> {
     let r = note.rewrite;
     let op = &plan.review().operation_id;
     let moved = match &r.base {
@@ -196,18 +212,15 @@ fn rewrite_note(client: &dyn Library, plan: &Plan, note: &Prepared<'_>) -> Clien
                 Err(e) if matches!(e.status, 409 | 412) && choose()?.0 == NextStep::Complete => {
                     Ok(Outcome::AlreadyApplied)
                 }
-                Err(e) => Err(e),
+                Err(e) => Err(e.into()),
             }
         }
         (NextStep::Complete, _) => Ok(Outcome::AlreadyApplied),
         (NextStep::Conflict { reason }, _) => Err(conflict(&r.path, &reason)),
-        _ => Err(ClientError::invalid(
-            "INVALID_PLAN",
-            "unexpected rewrite decision",
-        )),
+        _ => Err(ClientError::invalid("INVALID_PLAN", "unexpected rewrite decision").into()),
     }
 }
-fn verify_replacement(client: &dyn Library, plan: &Plan, r: &RedirectSource) -> ClientResult<()> {
+fn verify_replacement(client: &dyn Library, plan: &Plan, r: &RedirectSource) -> StepResult<()> {
     let Some(head) = head(client, &r.replacement)?.map(receipt).transpose()? else {
         return Err(conflict(&r.replacement, "redirect replacement is missing"));
     };
@@ -228,7 +241,7 @@ fn verify_replacement(client: &dyn Library, plan: &Plan, r: &RedirectSource) -> 
         "redirect replacement changed since review",
     ))
 }
-fn redirect_state(client: &dyn Library, plan: &Plan, r: &RedirectSource) -> ClientResult<Outcome> {
+fn redirect_state(client: &dyn Library, plan: &Plan, r: &RedirectSource) -> StepResult<Outcome> {
     let src = head(client, &r.source)?
         .map(receipt)
         .transpose()?
@@ -252,12 +265,23 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
     let op = &review.operation_id;
     let retry = RetryPolicy::default();
     let visible = scopes(client)?;
+    if !matches!(
+        plan,
+        Plan::Move {
+            update_links: false,
+            ..
+        }
+    ) {
+        super::catalog::require_full_read(&visible)?;
+    }
     let mut report = ApplyReport {
         operation_id: op.to_string(),
         steps: Vec::new(),
+        remaining_backlinks: BTreeMap::new(),
+        verification_error: None,
     };
     if let Plan::Redirect { redirect: r, .. } = plan {
-        match retry.run(|| redirect_state(client, plan, r)) {
+        match retry_step(retry, || redirect_state(client, plan, r)) {
             Ok(Outcome::Pending { .. }) => {}
             other => {
                 let done = matches!(other, Ok(Outcome::AlreadyApplied));
@@ -295,7 +319,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
                     dependencies: plan.dependencies(r, source)?,
                 })
             }
-            Err(error) => Err(error),
+            Err(error) => Err(StepError::Transport(error)),
         };
         notes.push((r, note));
     }
@@ -305,7 +329,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
             StepKind::Move,
             &m.source,
             Some(&m.target),
-            retry.run(|| move_file(client, m, op, &visible)),
+            retry_step(retry, || move_file(client, m, op, &visible)),
         );
         completed.insert(m.source.as_str(), done);
     }
@@ -322,7 +346,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
                     reason: format!("waiting for move of {}", blocked.join(", ")),
                 });
             }
-            retry.run(|| rewrite_note(client, plan, &n))
+            retry_step(retry, || rewrite_note(client, plan, &n))
         });
         report.step(StepKind::Rewrite, &rewrite.path, None, result);
     }
@@ -339,7 +363,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
                         ),
                     ));
                 }
-                retry.run(|| {
+                retry_step(retry, || {
                     if matches!(redirect_state(client, plan, r)?, Outcome::AlreadyApplied) {
                         return Ok(Outcome::AlreadyApplied);
                     }
@@ -353,6 +377,23 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
             })
         };
         report.step(StepKind::Trash, &r.source, None, result);
+    }
+    if let Plan::Move {
+        update_links: true,
+        moves,
+        ..
+    } = plan
+    {
+        let committed: Vec<_> = moves
+            .iter()
+            .filter(|m| completed.get(m.source.as_str()) == Some(&true))
+            .collect();
+        if !committed.is_empty() {
+            match remaining_backlinks(client, &committed) {
+                Ok(refs) => report.remaining_backlinks = refs,
+                Err(e) => report.verification_error = Some(Outcome::failed(e.into())),
+            }
+        }
     }
     Ok(report)
 }

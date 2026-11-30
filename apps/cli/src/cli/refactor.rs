@@ -41,3 +41,76 @@ pub(crate) struct RemoveArgs {
     #[arg(long)]
     pub json: bool,
 }
+
+pub(crate) enum MoveMode {
+    Saved(PathBuf),
+    Plan {
+        sources: Vec<String>,
+        destination: String,
+        if_revision: Option<String>,
+        update_links: bool,
+    },
+}
+impl MoveArgs {
+    pub(crate) fn mode(self) -> Result<MoveMode, String> {
+        if let Some(path) = self.plan {
+            return Ok(MoveMode::Saved(path));
+        }
+        let mut sources = self.paths;
+        let destination = sources
+            .pop()
+            .filter(|_| !sources.is_empty())
+            .ok_or("provide a source and destination")?;
+        if self.if_revision.is_some() && (sources.len() != 1 || sources[0].ends_with('/')) {
+            return Err("--if-revision requires exactly one file source".into());
+        }
+        Ok(MoveMode::Plan {
+            sources,
+            destination,
+            if_revision: self.if_revision,
+            update_links: !self.no_update_links,
+        })
+    }
+}
+pub(crate) enum RemoveMode {
+    Saved(PathBuf),
+    Redirect {
+        path: String,
+        replacement: String,
+        if_revision: Option<String>,
+    },
+    Checked {
+        path: String,
+        if_revision: Option<String>,
+    },
+    Forced {
+        path: String,
+        if_revision: String,
+    },
+}
+impl RemoveArgs {
+    pub(crate) fn mode(self) -> Result<RemoveMode, String> {
+        if let Some(file) = self.plan {
+            return Ok(RemoveMode::Saved(file));
+        }
+        let path = self.path.ok_or("a path or --plan is required")?;
+        match (self.redirect, self.force) {
+            (Some(replacement), false) => Ok(RemoveMode::Redirect {
+                path,
+                replacement,
+                if_revision: self.if_revision,
+            }),
+            (None, true) => Ok(RemoveMode::Forced {
+                path,
+                if_revision: self
+                    .if_revision
+                    .ok_or("--force requires a reviewed --if-revision")?,
+            }),
+            (None, false) => Ok(RemoveMode::Checked {
+                path,
+                if_revision: self.if_revision,
+            }),
+            _ => Err("--redirect and --force are mutually exclusive".into()),
+        }
+    }
+}

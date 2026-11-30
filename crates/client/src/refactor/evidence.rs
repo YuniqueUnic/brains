@@ -1,28 +1,11 @@
 //! Read authoritative heads and the minimum reachable history requested by the shared planner.
+use super::step_error::{StepResult, conflict};
 use crate::{ClientError, ClientResult, Library};
 use brains_api_types::{ContentRefDto, RevisionDto};
 use brains_application::listing::ListSource;
 use brains_domain::{AccessLevel, CopyProvenance, HexId, RevisionAction, Scope};
 use brains_sdk::planner::{NextStep, Receipt};
 
-pub(super) fn conflict(path: &str, reason: &str) -> ClientError {
-    ClientError {
-        status: 412,
-        code: Some("REVISION_CONFLICT".into()),
-        message: format!("{path}: {reason}"),
-        current_revision: None,
-        retry_after: None,
-    }
-}
-pub(super) fn partial(reason: &str) -> ClientError {
-    ClientError {
-        status: 409,
-        code: Some("PARTIAL_MOVE".into()),
-        message: reason.into(),
-        current_revision: None,
-        retry_after: None,
-    }
-}
 pub(super) fn head(client: &dyn Library, path: &str) -> ClientResult<Option<RevisionDto>> {
     client
         .current_entry(path, ListSource::Store)?
@@ -91,7 +74,7 @@ pub(super) fn decision(
     }
 }
 
-pub(super) fn namespace(client: &dyn Library, target: &str, scopes: &[Scope]) -> ClientResult<()> {
+pub(super) fn namespace(client: &dyn Library, target: &str, scopes: &[Scope]) -> StepResult<()> {
     let mut parent = target;
     while let Some((directory, _)) = parent.rsplit_once('/') {
         if scopes

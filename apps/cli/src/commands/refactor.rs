@@ -1,12 +1,15 @@
 //! Preview, save, apply and resume reviewed vault refactors.
-use crate::cli::refactor::{MoveArgs, RemoveArgs};
+use crate::{
+    cli::refactor::{MoveArgs, MoveMode, RemoveArgs, RemoveMode},
+    config::{Config, Profile},
+};
 use brains_client::{
     ClientError, ClientResult, Library,
     refactor::{self, Action, Outcome, Placement, Plan, StepKind},
 };
 use std::{
     fs::File,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -19,17 +22,28 @@ fn read_plan(path: &Path, redirect: bool) -> ClientResult<Plan> {
     } else {
         Box::new(File::open(path).map_err(|e| usage(format!("{}: {e}", path.display())))?)
     };
+    let mut input: serde_json::Value = serde_json::from_reader(BufReader::new(reader))
+        .map_err(|e| usage(format!("invalid JSON in {}: {e}", path.display())))?;
     #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Native(Plan),
+    #[serde(tag = "format")]
+    enum Envelope {
+        #[serde(rename = "brains-refactor-preview-v1")]
         Preview { plan: Plan },
     }
-    let saved: Saved = serde_json::from_reader(BufReader::new(reader))
-        .map_err(|e| usage(format!("invalid plan: {e}")))?;
-    let plan = match saved {
-        Saved::Native(plan) | Saved::Preview { plan } => plan,
+    let parsed = if input.get("kind").is_some() {
+        serde_json::from_value::<Plan>(input)
+    } else if input.get("plan").is_some() {
+        if input.get("format").is_none() {
+            input["format"] = "brains-refactor-preview-v1".into();
+        }
+        serde_json::from_value::<Envelope>(input).map(|Envelope::Preview { plan }| plan)
+    } else {
+        return Err(usage(
+            "expected a move/redirect plan with a kind, or a preview envelope with a plan",
+        ));
     };
+    let plan =
+        parsed.map_err(|e| usage(format!("invalid refactor plan in {}: {e}", path.display())))?;
     if matches!(plan, Plan::Redirect { .. }) != redirect {
         return Err(usage("plan action does not match the command"));
     }
@@ -44,16 +58,28 @@ struct Preview<'a> {
     after: &'a str,
     base_revision: String,
 }
-fn preview<'a>(client: &dyn Library, plan: &'a Plan) -> ClientResult<Vec<Preview<'a>>> {
+fn preview<'a>(
+    client: &dyn Library,
+    plan: &'a Plan,
+    known: Option<&[Vec<usize>]>,
+) -> ClientResult<Vec<Preview<'a>>> {
     use brains_client::{endpoint::FileEndpoint, retry::RetryingEndpoint};
     let reader = RetryingEndpoint::new(client, Default::default());
     let mut rows = Vec::new();
-    for r in &plan.review().rewrites {
+    for (i, r) in plan.review().rewrites.iter().enumerate() {
         let (path, id) = plan.input(r)?;
-        let bytes = reader.revision_bytes(path, id.as_str())?;
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| usage("reviewed note is not UTF-8 Markdown"))?;
-        for (edit, line) in r.edits.iter().zip(r.lines(text)) {
+        let fetched;
+        let lines = if let Some(lines) = known {
+            &lines[i]
+        } else {
+            let bytes = reader.revision_bytes(path, id.as_str())?;
+            fetched = r.lines(
+                std::str::from_utf8(&bytes)
+                    .map_err(|_| usage("reviewed note is not UTF-8 Markdown"))?,
+            );
+            &fetched
+        };
+        for (edit, &line) in r.edits.iter().zip(lines) {
             rows.push(Preview {
                 path: &r.path,
                 line,
@@ -93,38 +119,45 @@ fn print_plan(plan: &Plan, rows: &[Preview<'_>]) {
         plan.review().operation_id
     );
 }
-fn recovery_file(plan: &Plan) -> io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!(
-        "brains-refactor-{}-{}.json",
+fn recovery_file(plan: &Plan, profile: &Profile) -> ClientResult<PathBuf> {
+    let config = Config::path();
+    let parent = config
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let dir = parent
+        .join("refactors")
+        .join(profile.identity(&plan.review().vault)?);
+    let path = dir.join(format!(
+        "{}-{}.json",
         plan.review().operation_id,
         brains_domain::HexId::generate()
     ));
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path)?;
-    serde_json::to_writer_pretty(&mut file, plan)?;
-    writeln!(file)?;
-    file.sync_all()?;
+    brains_client::filesystem::write_json_atomic(&path, plan).map_err(ClientError::transport)?;
     Ok(path)
 }
-
+enum Input {
+    Prepared(refactor::PreparedPlan),
+    Saved { path: PathBuf, plan: Plan },
+}
 fn execute(
     client: &dyn Library,
-    plan: Plan,
-    saved: Option<&Path>,
+    profile: &Profile,
+    input: Input,
     dry: bool,
     json: bool,
 ) -> ClientResult<i32> {
+    let (plan, known, saved) = match input {
+        Input::Prepared(p) => (p.plan, Some(p.lines), None),
+        Input::Saved { path, plan } => (plan, None, Some(path)),
+    };
+    plan.validate(&refactor::vault_name(client)?)?;
     if dry {
-        plan.validate(&refactor::vault_name(client)?)?;
-        let rows = preview(client, &plan)?;
+        let rows = preview(client, &plan, known.as_deref())?;
         if json {
-            super::print_pretty(&serde_json::json!({"plan":plan,"preview":rows}))?
+            super::print_pretty(
+                &serde_json::json!({"format":"brains-refactor-preview-v1","plan":plan,"preview":rows}),
+            )?
         } else {
             print_plan(&plan, &rows)
         }
@@ -135,22 +168,51 @@ fn execute(
     } else {
         "mv"
     };
-    let owned = if saved.is_none_or(|p| p == Path::new("-")) {
-        Some(recovery_file(&plan).map_err(|e| {
-            ClientError::transport(format!(
-                "could not persist the recovery plan before applying: {e}"
-            ))
-        })?)
+    let owned = if saved.as_deref().is_none_or(|p| p == Path::new("-")) {
+        Some(recovery_file(&plan, profile)?)
     } else {
         None
     };
-    let recovery = owned.as_deref().or(saved).expect("recoverable plan");
-    eprintln!("Recovery plan: bsx {cmd} --plan {}", recovery.display());
-    let report = refactor::apply(client, &plan)?;
+    let recovery = owned
+        .as_deref()
+        .or(saved.as_deref())
+        .expect("prepared or saved plan");
+    if json {
+        eprintln!(
+            "{}",
+            serde_json::json!({"operation_id":plan.review().operation_id,"recovery_file":recovery})
+        );
+    } else {
+        eprintln!("Recovery plan: bsx {cmd} --plan {}", recovery.display());
+    }
+    let report = match refactor::apply(client, &plan) {
+        Ok(report) => report,
+        Err(error) => {
+            // An interrupted stdin replay may be the caller's only copy of an older operation.
+            if saved.as_deref() == Some(Path::new("-"))
+                && (error.is_transient()
+                    || error.is_exhausted()
+                    || matches!(error.status, 401 | 403))
+            {
+                if json {
+                    super::print_pretty(
+                        &serde_json::json!({"recovery_file":recovery,"error":error.to_string(),"operation_id":plan.review().operation_id}),
+                    )?;
+                } else {
+                    eprintln!("Recovery plan: bsx {cmd} --plan {}", recovery.display());
+                }
+            } else if let Some(path) = &owned {
+                std::fs::remove_file(path).map_err(|e| {
+                    ClientError::transport(format!("{error}; remove {}: {e}", path.display()))
+                })?;
+            }
+            return Err(error);
+        }
+    };
     let code = report.exit_code();
     if json {
         super::print_pretty(
-            &serde_json::json!({"plan":plan,"steps":report.steps,"operation_id":plan.review().operation_id}),
+            &serde_json::json!({"plan":plan,"steps":report.steps,"remaining_backlinks":report.remaining_backlinks,"verification_error":report.verification_error,"recovery_file":(code!=0).then_some(recovery),"operation_id":plan.review().operation_id}),
         )?;
     } else {
         for step in &report.steps {
@@ -176,6 +238,22 @@ fn execute(
                 }
             }
         }
+        for (target, refs) in &report.remaining_backlinks {
+            for (source, lines) in refs {
+                for line in lines {
+                    eprintln!("remaining backlink\t{source}:{line} -> {target}");
+                }
+            }
+        }
+        if let Some(Outcome::Failed { message, .. }) = &report.verification_error {
+            eprintln!("Backlink verification failed: {message}");
+        }
+        if code != 0 {
+            eprintln!(
+                "Resume after reviewing the remaining steps: bsx {cmd} --plan {}",
+                recovery.display()
+            );
+        }
         for w in &plan.review().warnings {
             eprintln!("{:?}\t{}:{}\t{}", w.kind, w.path, w.line, w.text)
         }
@@ -192,66 +270,87 @@ fn execute(
     Ok(code)
 }
 
-pub(crate) fn move_files(client: &dyn Library, mut args: MoveArgs) -> ClientResult<i32> {
-    let plan = if let Some(path) = &args.plan {
-        read_plan(path, false)?
-    } else {
-        let target = args
-            .paths
-            .pop()
-            .ok_or_else(|| usage("provide at least one source and a destination"))?;
-        if args.if_revision.is_some() && (args.paths.len() != 1 || args.paths[0].ends_with('/')) {
-            return Err(usage("--if-revision requires exactly one file source"));
+pub(crate) fn move_files(
+    client: &dyn Library,
+    profile: &Profile,
+    args: MoveArgs,
+) -> ClientResult<i32> {
+    let (dry, json) = (args.dry_run, args.json);
+    let input = match args.mode().map_err(usage)? {
+        MoveMode::Saved(path) => Input::Saved {
+            plan: read_plan(&path, false)?,
+            path,
+        },
+        MoveMode::Plan {
+            sources,
+            destination,
+            if_revision,
+            update_links,
+        } => {
+            let pin = if_revision.map(|id| (sources[0].clone(), id));
+            Input::Prepared(refactor::prepare(
+                client,
+                Action::Move {
+                    sources,
+                    destination,
+                    placement: Placement::Auto,
+                    update_links,
+                },
+                pin.as_ref().map(|(p, r)| (p.as_str(), r.as_str())),
+            )?)
         }
-        let expected = args
-            .if_revision
-            .as_deref()
-            .map(|id| (args.paths[0].clone(), id));
-        refactor::prepare(
-            client,
-            Action::Move {
-                sources: args.paths,
-                destination: target,
-                placement: Placement::Auto,
-                update_links: !args.no_update_links,
-            },
-            expected.as_ref().map(|(p, id)| (p.as_str(), *id)),
-        )?
     };
-    execute(client, plan, args.plan.as_deref(), args.dry_run, args.json)
+    execute(client, profile, input, dry, json)
 }
 
-pub(crate) fn remove(client: &dyn Library, args: RemoveArgs) -> ClientResult<i32> {
-    if let Some(input) = &args.plan {
-        return execute(
-            client,
-            read_plan(input, true)?,
-            Some(input),
-            args.dry_run,
-            args.json,
-        );
-    }
-    let path = args
-        .path
-        .as_deref()
-        .ok_or_else(|| usage("provide a file to trash"))?;
-    if let Some(replacement) = args.redirect {
-        let plan = refactor::prepare(
-            client,
-            Action::Redirect {
-                source: path.into(),
-                replacement,
-            },
-            args.if_revision.as_deref().map(|id| (path, id)),
-        )?;
-        return execute(client, plan, None, args.dry_run, args.json);
-    }
+pub(crate) fn remove(
+    client: &dyn Library,
+    profile: &Profile,
+    args: RemoveArgs,
+) -> ClientResult<i32> {
+    let (dry, json) = (args.dry_run, args.json);
+    let (path, revision, force) = match args.mode().map_err(usage)? {
+        RemoveMode::Saved(path) => {
+            return execute(
+                client,
+                profile,
+                Input::Saved {
+                    plan: read_plan(&path, true)?,
+                    path,
+                },
+                dry,
+                json,
+            );
+        }
+        RemoveMode::Redirect {
+            path,
+            replacement,
+            if_revision,
+        } => {
+            if !dry && if_revision.is_none() {
+                return Err(usage(
+                    "direct redirect requires --if-revision; preview with --dry-run and apply the saved plan",
+                ));
+            }
+            let prepared = refactor::prepare(
+                client,
+                Action::Redirect {
+                    source: path.clone(),
+                    replacement,
+                },
+                if_revision.as_deref().map(|id| (path.as_str(), id)),
+            )?;
+            return execute(client, profile, Input::Prepared(prepared), dry, json);
+        }
+        RemoveMode::Checked { path, if_revision } => (path, if_revision, false),
+        RemoveMode::Forced { path, if_revision } => (path, Some(if_revision), true),
+    };
+    let path = path.as_str();
     let current = client
         .current_entry(path, brains_application::listing::ListSource::Store)?
         .filter(|e| e.state == "live")
         .ok_or_else(|| brains_domain::DomainError::NotFound { path: path.into() })?;
-    if args
-        .if_revision
+    if revision
         .as_ref()
         .is_some_and(|rev| rev != &current.revision)
     {
@@ -261,17 +360,17 @@ pub(crate) fn remove(client: &dyn Library, args: RemoveArgs) -> ClientResult<i32
         }
         .into());
     }
-    let backlinks = if args.force {
+    let backlinks = if force {
         Default::default()
     } else {
         refactor::live_referrers(client, path)?
     };
-    let blocked = !args.force && !backlinks.is_empty();
-    if args.json && (blocked || args.dry_run) {
+    let blocked = !force && !backlinks.is_empty();
+    if json && (blocked || dry) {
         super::print_pretty(
             &serde_json::json!({"path":path,"base_revision":current.revision,"backlinks":backlinks,"blocked":blocked}),
         )?
-    } else if !args.json {
+    } else if !json {
         for (source, lines) in &backlinks {
             for line in lines {
                 eprintln!("backlink\t{source}:{line} -> {path}")
@@ -284,14 +383,32 @@ pub(crate) fn remove(client: &dyn Library, args: RemoveArgs) -> ClientResult<i32
         );
         return Ok(5);
     }
-    if args.dry_run {
-        if !args.json {
+    if dry {
+        if !json {
             println!("trash\t{path}\t{}", current.revision)
         }
         return Ok(0);
     }
-    if args.json {
-        return super::print_pretty(&client.delete(path, &current.revision, None)?).map(|()| 0);
+    let expected = revision.ok_or_else(|| {
+        usage("trash requires the reviewed --if-revision; --dry-run prints the current revision")
+    })?;
+    let result = client.delete(path, &expected, None)?;
+    if json {
+        #[derive(serde::Serialize)]
+        struct Deleted<'a> {
+            base_revision: &'a str,
+            #[serde(flatten)]
+            committed: brains_api_types::MutationResult,
+        }
+        super::print_pretty(&Deleted {
+            base_revision: &expected,
+            committed: result,
+        })?;
+    } else {
+        println!(
+            "trashed {path} from {expected} gen={} rev={}",
+            result.entry.generation, result.entry.revision
+        );
     }
-    super::files::rm(client, path, &current.revision)
+    Ok(0)
 }
