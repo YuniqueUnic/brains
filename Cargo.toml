@@ -4,6 +4,7 @@ members = [
     "crates/build-info",
     "crates/domain",
     "crates/format",
+    "crates/planner",
     "crates/ports",
     "crates/application",
     "crates/adapter-convert",
@@ -33,6 +34,7 @@ brains-build-info = { path = "crates/build-info" }
 xidl-rust-axum = { version = "=0.107.0", default-features = false }
 brains-domain = { path = "crates/domain" }
 brains-format = { path = "crates/format" }
+brains-planner = { path = "crates/planner" }
 brains-ports = { path = "crates/ports" }
 brains-application = { path = "crates/application" }
 brains-adapter-fs = { path = "crates/adapter-fs" }

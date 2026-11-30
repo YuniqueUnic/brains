@@ -32,6 +32,11 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='brains-planner')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='brains-ports')].version"
         },
         {
@@ -147,6 +152,11 @@
         {
           "type": "json",
           "path": "apps/mcp/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "sdk/planner/package.json",
           "jsonpath": "$.version"
         }
       ]

@@ -10,3 +10,5 @@
 mod brains_generated;
 
 pub use brains_generated::brains::*;
+
+pub use brains_planner as planner;

@@ -12,7 +12,7 @@
     "cloudflare:verify": "python3 scripts/cloudflare.py verify",
     "cloudflare:wrangler": "python3 scripts/cloudflare.py wrangler",
     "mcp:check": "pnpm --filter brains-mcp check",
-    "lint": "oxlint --deny-warnings apps/web/src apps/web/vite.config.ts apps/mcp/src apps/mcp/scripts crates/adapter-cloudflare/src/bindings.js tests/e2e tests/http-sdk scripts",
+    "lint": "oxlint --deny-warnings apps/web/src apps/web/vite.config.ts sdk/planner/index.ts tests/planner-sdk.mjs apps/mcp/src apps/mcp/scripts crates/adapter-cloudflare/src/bindings.js tests/e2e tests/http-sdk scripts",
     "cloudflare:usage": "python3 scripts/cloudflare.py usage",
     "cloudflare:refresh-search": "python3 scripts/cloudflare.py refresh-search",
     "cloudflare:provision": "python3 scripts/cloudflare.py provision",

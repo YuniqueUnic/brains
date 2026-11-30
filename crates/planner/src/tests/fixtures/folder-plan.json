@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "vault": "default",
+  "operation_id": "0123456789abcdef0123456789abcdef",
+  "moves": [
+    {
+      "source": "alpha/README.md",
+      "target": "projects/alpha/README.md",
+      "base_revision": "e961b3c3434011062d413ca2b8436ca5"
+    },
+    {
+      "source": "alpha/logo.png",
+      "target": "projects/alpha/logo.png",
+      "base_revision": "53110de0ee7fa46eaf66ee3206506306"
+    },
+    {
+      "source": "beta/Note.md",
+      "target": "projects/beta/Note.md",
+      "base_revision": "1f6cd59f98cd9a12f6d788258a31ae05"
+    }
+  ],
+  "redirect": null,
+  "rewrites": [
+    {
+      "path": "README.md",
+      "base_revision": "40027cce5fc11edfd8d6719e86e2b6d6",
+      "base_sha256": "42ab55fdc9ab892b5a8f4853cc4f084c71773ef846e660f09bdba75b9b833792",
+      "result_sha256": "f57eebd476e83cde41839395dc1be19363fa5b25d60d651a69e2d5c139a702c9",
+      "edits": [
+        {
+          "start": 47,
+          "end": 69,
+          "line": 5,
+          "before": "/alpha/README.md#first",
+          "after": "/projects/alpha/README.md#first"
+        },
+        {
+          "start": 125,
+          "end": 144,
+          "line": 8,
+          "before": "beta/Note.md#_mixed",
+          "after": "projects/beta/Note.md#_mixed"
+        },
+        {
+          "start": 163,
+          "end": 177,
+          "line": 9,
+          "before": "alpha/logo.png",
+          "after": "projects/alpha/logo.png"
+        },
+        {
+          "start": 180,
+          "end": 200,
+          "line": 9,
+          "before": "beta/Note.md#heading",
+          "after": "projects/beta/Note.md#heading"
+        }
+      ]
+    },
+    {
+      "path": "alpha/README.md",
+      "base_revision": "e961b3c3434011062d413ca2b8436ca5",
+      "base_sha256": "6c067dffeee6c2c92fc466cd9059ade10408cc943c795b70f050288e1e6cb6cf",
+      "result_sha256": "ff2efa93c0ae702760834857d006dc14bf05d1a4550d9355b0391f98bdb808e8",
+      "edits": [
+        {
+          "start": 15,
+          "end": 37,
+          "line": 2,
+          "before": "../work/topic.md#Exact",
+          "after": "../../work/topic.md#Exact"
+        }
+      ]
+    },
+    {
+      "path": "work/topic.md",
+      "base_revision": "ba9b4799099c09579cda6f544aeca50b",
+      "base_sha256": "cfd7cf3fdac82af8cd3a917cb1f954899425dafe48ce80a6fa691e9487f4c748",
+      "result_sha256": "347ba2a73451debffd43fa455206ebbd3dc0b03db81c6018a03426aba9cd2d7a",
+      "edits": [
+        {
+          "start": 18,
+          "end": 40,
+          "line": 2,
+          "before": "../alpha/README.md#top",
+          "after": "../projects/alpha/README.md#top"
+        }
+      ]
+    }
+  ],
+  "warnings": [
+    {
+      "path": "README.md",
+      "line": 2,
+      "kind": "mention",
+      "text": "alpha/README.md"
+    },
+    {
+      "path": "README.md",
+      "line": 10,
+      "kind": "mention",
+      "text": "alpha/"
+    },
+    {
+      "path": "README.md",
+      "line": 10,
+      "kind": "mention",
+      "text": "alpha/README.md"
+    },
+    {
+      "path": "README.md",
+      "line": 12,
+      "kind": "mention",
+      "text": "alpha/README.md"
+    }
+  ]
+}

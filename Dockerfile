@@ -25,7 +25,7 @@ COPY --chmod=755 docker-artifacts/brains-server /usr/local/bin/brains-server
 COPY docker-artifacts/web/ /app/web/
 
 # Local source builds use the same runtime without needing a host Rust/Node toolchain.
-FROM rust:1.96-alpine3.23 AS server-build
+FROM rust:1.96-alpine3.23 AS rust-sources
 RUN apk add --no-cache build-base
 WORKDIR /src
 COPY rust-toolchain.toml ./
@@ -35,12 +35,20 @@ COPY crates/ crates/
 COPY migrations/ migrations/
 COPY apps/ apps/
 COPY sdk/rust/ sdk/rust/
+FROM rust-sources AS server-build
 ARG CARGO_BUILD_JOBS=2
 ARG BRAINS_BUILD_GIT_SHA
 ARG BRAINS_BUILD_GIT_DIRTY
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release -p brains-server && cp target/release/brains-server /brains-server
+
+FROM rust-sources AS planner-build
+RUN apk add --no-cache python3
+COPY scripts/build-planner-wasm.py scripts/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    python3 scripts/build-planner-wasm.py
 
 FROM node:22-alpine AS web-build
 WORKDIR /src
@@ -51,7 +59,10 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter brains-web...
 COPY apps/web/ apps/web/
 COPY sdk/typescript/ sdk/typescript/
-RUN pnpm --dir apps/web build
+COPY sdk/planner/ sdk/planner/
+COPY --from=planner-build /src/sdk/planner/generated/ sdk/planner/generated/
+COPY crates/domain/resources/ crates/domain/resources/
+RUN pnpm --dir apps/web build:assets
 
 FROM runtime AS source
 COPY --from=server-build /brains-server /usr/local/bin/brains-server

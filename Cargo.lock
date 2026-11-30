@@ -998,6 +998,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "brains-planner"
+version = "0.9.1"
+dependencies = [
+ "brains-domain",
+ "brains-format",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "brains-ports"
 version = "0.9.1"
 dependencies = [
@@ -1014,6 +1027,7 @@ dependencies = [
 name = "brains-sdk"
 version = "0.9.1"
 dependencies = [
+ "brains-planner",
  "serde",
  "serde_json",
  "xidl-rust-axum",

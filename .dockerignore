@@ -19,6 +19,11 @@
 !sdk/rust/**
 !sdk/typescript/
 !sdk/typescript/**
+!sdk/planner/
+!sdk/planner/**
+sdk/planner/generated/*.wasm
+!scripts/
+!scripts/build-planner-wasm.py
 !docker-artifacts/
 !docker-artifacts/**
 **/node_modules

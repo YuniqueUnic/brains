@@ -89,7 +89,7 @@ impl Markdown<'_> {
     }
 }
 
-fn resolve_target(source_path: &VaultPath, dest: &str) -> Option<ResolvedLink> {
+pub fn resolve_target(source_path: &VaultPath, dest: &str) -> Option<ResolvedLink> {
     let dest = dest.trim();
     if dest.is_empty() || dest.starts_with('#') {
         return None;
