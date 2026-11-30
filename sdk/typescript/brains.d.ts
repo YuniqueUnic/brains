@@ -159,7 +159,7 @@ export namespace brains {
     export interface BuildWait {
         reason: WaitReason;
         message: string;
-        retry_after?: number;
+        retry_at_unix_seconds?: number;
     }
     export interface GenerationStatus {
         model_id: string;

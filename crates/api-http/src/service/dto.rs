@@ -151,7 +151,7 @@ pub(super) fn projection_status(
                 WaitReason::Unavailable => contract::WaitReason::Unavailable,
             },
             message: w.message.clone(),
-            retry_after: w.retry_after,
+            retry_at_unix_seconds: w.retry_at_unix_seconds,
         }),
         rejection: g.rejection.clone(),
         health_error: g.health_error.clone(),

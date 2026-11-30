@@ -181,6 +181,9 @@ class NativeSemanticJourneys(unittest.TestCase):
             self.assertEqual((target["phase"], target["pending"], target["waiting"]["reason"]), ("building", 3, "quota"))
             usage = json.loads(self.ledger.read_text())
             self.assertEqual(usage["requests"], 6)
+            self.assertEqual(target["waiting"]["retry_at_unix_seconds"], (usage["day"] + 1) * 86_400)
+            self.assertNotIn("retry_after", target["waiting"])
+            self.assertEqual(server.cap()["semantic"]["projection"]["target"]["waiting"], target["waiting"])
             # Advance the fixture across the UTC boundary without changing the host clock.
             usage["day"] -= 1
             self.ledger.write_text(json.dumps(usage))

@@ -217,7 +217,7 @@
           "reason": {
             "$ref": "#/components/schemas/brains.WaitReason"
           },
-          "retry_after": {
+          "retry_at_unix_seconds": {
             "format": "int64",
             "type": "integer"
           }

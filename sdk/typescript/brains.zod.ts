@@ -319,7 +319,7 @@ import { xjson } from "xidl-typescript-codec";
 
                 message: z.string(),
 
-                retry_after: z.number().int().nullish().transform((value) => value ?? undefined)
+                retry_at_unix_seconds: z.number().int().nullish().transform((value) => value ?? undefined)
 
         });
 

@@ -286,7 +286,7 @@ pub mod brains {
         pub reason: WaitReason,
         pub message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub retry_after: Option<i64>,
+        pub retry_at_unix_seconds: Option<i64>,
     }
     impl BuildWait {}
     #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
@@ -1883,7 +1883,7 @@ pub mod brains {
             pub reason: __xidl_in_Files::brains_WaitReason,
             pub message: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub retry_after: Option<i64>,
+            pub retry_at_unix_seconds: Option<i64>,
         }
         #[allow(unused_variables, unreachable_code)]
         impl From<super::BuildWait> for brains_BuildWait {
@@ -1891,7 +1891,7 @@ pub mod brains {
                 Self {
                     reason: value.reason.into(),
                     message: value.message,
-                    retry_after: value.retry_after,
+                    retry_at_unix_seconds: value.retry_at_unix_seconds,
                 }
             }
         }
@@ -1901,7 +1901,7 @@ pub mod brains {
                 Self {
                     reason: value.reason.into(),
                     message: value.message,
-                    retry_after: value.retry_after,
+                    retry_at_unix_seconds: value.retry_at_unix_seconds,
                 }
             }
         }
@@ -4076,7 +4076,7 @@ pub mod brains {
             pub reason: __xidl_out_Files::brains_WaitReason,
             pub message: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub retry_after: Option<i64>,
+            pub retry_at_unix_seconds: Option<i64>,
         }
         #[allow(unused_variables, unreachable_code)]
         impl From<super::BuildWait> for brains_BuildWait {
@@ -4084,7 +4084,7 @@ pub mod brains {
                 Self {
                     reason: value.reason.into(),
                     message: value.message,
-                    retry_after: value.retry_after,
+                    retry_at_unix_seconds: value.retry_at_unix_seconds,
                 }
             }
         }
@@ -4094,7 +4094,7 @@ pub mod brains {
                 Self {
                     reason: value.reason.into(),
                     message: value.message,
-                    retry_after: value.retry_after,
+                    retry_at_unix_seconds: value.retry_at_unix_seconds,
                 }
             }
         }

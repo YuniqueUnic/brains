@@ -41,11 +41,15 @@ pub enum EmbedError {
     Rejected(String),
 }
 impl EmbedError {
-    fn waiting(reason: WaitReason, message: impl Into<String>, retry_after: Option<i64>) -> Self {
+    fn waiting(
+        reason: WaitReason,
+        message: impl Into<String>,
+        retry_at_unix_seconds: Option<i64>,
+    ) -> Self {
         Self::Waiting(BuildWait {
             reason,
             message: message.into(),
-            retry_after,
+            retry_at_unix_seconds,
         })
     }
     fn unavailable(message: impl Into<String>) -> Self {
@@ -57,7 +61,7 @@ impl EmbedError {
             Self::Local(w) | Self::Waiting(w) => match w.reason {
                 WaitReason::Quota => DomainError::QuotaExceeded {
                     rule: w.message.clone(),
-                    reset_at: w.retry_after,
+                    reset_at: w.retry_at_unix_seconds,
                 },
                 WaitReason::Credentials => DomainError::ResourcePolicy(w.message.clone()),
                 WaitReason::Unavailable => unavailable(&w.message),
@@ -94,10 +98,10 @@ const DAILY_RULE: &str = "native_embeddings.requests_per_utc_day";
 pub fn cooling_down(wait: &BuildWait) -> bool {
     wait.message != DAILY_RULE
         && wait
-            .retry_after
+            .retry_at_unix_seconds
             .is_some_and(|end| utc_seconds().is_ok_and(|now| now < end.max(0) as u64))
 }
-fn retry_time(value: &str) -> Option<i64> {
+fn parse_retry_at_unix_seconds(value: &str) -> Option<i64> {
     let seconds = if let Ok(delta) = value.parse::<u64>() {
         utc_seconds().ok()?.checked_add(delta)?
     } else {
@@ -126,7 +130,7 @@ fn credential(config: &Config, space: &Space) -> Result<Option<String>, EmbedErr
                     EmbedError::Local(BuildWait {
                         reason: WaitReason::Credentials,
                         message: "configured embedding credential is unavailable or invalid".into(),
-                        retry_after: None,
+                        retry_at_unix_seconds: None,
                     })
                 })
         })
@@ -168,7 +172,7 @@ impl Admission {
             return Err(EmbedError::Local(BuildWait {
                 reason: WaitReason::Quota,
                 message: DAILY_RULE.into(),
-                retry_after: reset,
+                retry_at_unix_seconds: reset,
             }));
         }
         Ok(usage)
@@ -234,16 +238,18 @@ impl Provider {
         let code = response.status();
         if !code.is_success() {
             let message = format!("embedding endpoint returned HTTP {}", code.as_u16());
-            let retry_after = response
+            let retry_at_unix_seconds = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|h| h.to_str().ok())
-                .and_then(retry_time);
+                .and_then(parse_retry_at_unix_seconds);
             let error = match code.as_u16() {
-                401 | 403 => EmbedError::waiting(WaitReason::Credentials, message, retry_after),
-                402 | 429 => EmbedError::waiting(WaitReason::Quota, message, retry_after),
+                401 | 403 => {
+                    EmbedError::waiting(WaitReason::Credentials, message, retry_at_unix_seconds)
+                }
+                402 | 429 => EmbedError::waiting(WaitReason::Quota, message, retry_at_unix_seconds),
                 408 | 409 | 425 | 500..=599 => {
-                    EmbedError::waiting(WaitReason::Unavailable, message, retry_after)
+                    EmbedError::waiting(WaitReason::Unavailable, message, retry_at_unix_seconds)
                 }
                 413 => EmbedError::Input(message),
                 // Endpoints also use these codes for an unknown model or malformed request schema.

@@ -97,7 +97,8 @@ enum WaitReason {
 struct BuildWait {
     WaitReason reason;
     string message;
-    @optional int64 retry_after;
+    // Earliest retry time, in seconds since the Unix epoch.
+    @optional int64 retry_at_unix_seconds;
 };
 struct GenerationStatus {
     string model_id;

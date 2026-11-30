@@ -33,8 +33,13 @@ pub enum WaitReason {
 pub struct BuildWait {
     pub reason: WaitReason,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_after: Option<i64>,
+    /// Earliest retry time, in seconds since the Unix epoch.
+    #[serde(
+        default,
+        alias = "retry_after",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub retry_at_unix_seconds: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
