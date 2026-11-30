@@ -28,6 +28,42 @@ export function resourceDraft(report: ResourceReport): ResourceInput {
   };
 }
 
+/** UTC account period for the settings form and its local demo. */
+export function billingWindow(
+  cycle: brains.ResourceBillingCycle | undefined,
+  now: number,
+) {
+  if (!cycle) return undefined;
+  const { anchor_day: day, start, end } = cycle;
+  if (day == null) {
+    return start != null && end != null && start < end ? { start, end } : undefined;
+  }
+  if (start != null || end != null || !Number.isInteger(day) || day < 1 || day > 31) {
+    return undefined;
+  }
+  const date = new Date(now * 1000);
+  const boundary = (offset: number) => {
+    const month = date.getUTCMonth() + offset;
+    const year = date.getUTCFullYear();
+    const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    return Date.UTC(year, month, Math.min(day, last)) / 1000;
+  };
+  const thisMonth = boundary(0);
+  return now < thisMonth
+    ? { start: boundary(-1), end: thisMonth }
+    : { start: thisMonth, end: boundary(1) };
+}
+
+export function validBillingPeriods(input: ResourceInput, now: number): boolean {
+  for (const cycle of input.billing_cycles) {
+    const period = billingWindow(cycle, now);
+    const configured = [cycle.start, cycle.end, cycle.anchor_day].some((value) => value != null);
+    if (configured && !period) return false;
+  }
+  const r2 = billingWindow(input.billing_cycles.find((item) => item.id === "r2"), now);
+  return !input.enforced || (r2 != null && r2.start <= now && now < r2.end);
+}
+
 /** Validate the whole draft, including collapsed or filtered-out rule inputs. */
 export function validResourceNumbers(input: ResourceInput): boolean {
   const numbers = [

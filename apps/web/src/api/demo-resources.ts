@@ -4,6 +4,8 @@ import { ApiError } from "./client";
 import {
   effectiveBudget,
   validResourceNumbers,
+  billingWindow,
+  validBillingPeriods,
   type ResourceInput,
   type ResourceReport,
 } from "../lib/resource-policy";
@@ -117,7 +119,10 @@ function report(state: ResourceInput): ResourceReport {
                   now.getUTCDate() + 1,
                 ) / 1000,
               )
-            : end,
+            : billingWindow(
+                state.billing_cycles.find((c) => c.id === rule.window.ref),
+                now.getTime() / 1000,
+              )?.end,
       })),
     limitations: [
       "Illustrative usage only; this demo does not consume or administer a Cloudflare account.",
@@ -154,46 +159,28 @@ export async function updateDemoResources(
       );
     ids.add(update.id);
   }
+  const now = Date.now() / 1000;
+  if (!validBillingPeriods(input, now)) {
+    throw new ApiError(
+      400, "INVALID_ARGUMENT",
+      "Set a monthly billing day or both dates for the current R2 billing period.",
+    );
+  }
   for (const cycle of input.billing_cycles) {
-    if (
-      (cycle.start == null) !== (cycle.end == null) ||
-      (cycle.start != null && cycle.end != null && cycle.start >= cycle.end)
-    )
-      throw new ApiError(
-        400,
-        "INVALID_ARGUMENT",
-        "Billing periods need a start before their end.",
-      );
-    const old = current.billing_cycles.find((item) => item.id === cycle.id);
+    const old = billingWindow(current.billing_cycles.find((item) => item.id === cycle.id), now);
+    const next = billingWindow(cycle, now);
     const measured = baseRules.some(
       (rule) => rule.window.ref === cycle.id && simulatedUse[rule.id] > 0,
     );
     if (
-      old?.end != null &&
-      measured &&
-      (old.start !== cycle.start || old.end !== cycle.end) &&
-      (cycle.start == null || cycle.start < old.end)
-    )
+      old && measured && (old.start !== next?.start || old.end !== next?.end) &&
+      (!next || next.start < old.end)
+    ) {
       throw new ApiError(
-        400,
-        "INVALID_ARGUMENT",
+        400, "INVALID_ARGUMENT",
         "This billing period already has recorded usage. Keep its dates or enter the next non-overlapping period.",
       );
-  }
-  if (input.enforced) {
-    const r2 = input.billing_cycles.find((cycle) => cycle.id === "r2");
-    const seconds = Math.floor(Date.now() / 1000);
-    if (
-      r2?.start == null ||
-      r2.end == null ||
-      r2.start > seconds ||
-      r2.end <= seconds
-    )
-      throw new ApiError(
-        400,
-        "INVALID_ARGUMENT",
-        "Set the current R2 billing period before enabling budgets.",
-      );
+    }
   }
   const next = { ...input, expected_revision: crypto.randomUUID() };
   localStorage.setItem(KEY, JSON.stringify(next));

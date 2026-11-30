@@ -7,6 +7,7 @@ import {
   percentageValue,
   resourceDraft,
   validResourceNumbers,
+  validBillingPeriods,
   serviceLabel,
   displayMetric,
   type ResourceReport,
@@ -101,15 +102,7 @@ export function ResourceUsage() {
       setValidation("numbers");
       return;
     }
-    const cycle = draft.billing_cycles.find((item) => item.id === "r2");
-    const now = Date.now() / 1000;
-    if (
-      draft.enforced &&
-      (cycle?.start == null ||
-        cycle.end == null ||
-        cycle.start > now ||
-        cycle.end <= now)
-    ) {
+    if (!validBillingPeriods(draft, Date.now() / 1000)) {
       setValidation("billing");
       return;
     }

@@ -167,3 +167,38 @@ fn cropped_vectors_are_normalized_and_invalid_shapes_are_rejected() {
     assert!(crate::retrieval::normalize_prefix(&[1.0], 2).is_err());
     assert!(crate::retrieval::normalize_prefix(&[f32::NAN], 1).is_err());
 }
+
+#[test]
+fn monthly_billing_renews_at_utc_midnight_and_retains_its_anchor_after_a_short_month() {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let at = |s| OffsetDateTime::parse(s, &Rfc3339).unwrap();
+    let cycle = BillingCycle::Monthly { anchor_day: 31 };
+    for (instant, start, end) in [
+        (
+            "2024-02-28T23:59:59Z",
+            "2024-01-31T00:00:00Z",
+            "2024-02-29T00:00:00Z",
+        ),
+        (
+            "2024-02-28T19:00:00-05:00",
+            "2024-02-29T00:00:00Z",
+            "2024-03-31T00:00:00Z",
+        ),
+        (
+            "2025-02-28T00:00:00Z",
+            "2025-02-28T00:00:00Z",
+            "2025-03-31T00:00:00Z",
+        ),
+        (
+            "2025-12-31T00:00:00Z",
+            "2025-12-31T00:00:00Z",
+            "2026-01-31T00:00:00Z",
+        ),
+    ] {
+        let window = cycle.window_at(at(instant)).unwrap();
+        assert_eq!(
+            (window.start, window.end),
+            (at(start).unix_timestamp(), Some(at(end).unix_timestamp()))
+        );
+    }
+}

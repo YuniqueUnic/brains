@@ -98,6 +98,7 @@ export namespace brains {
     }
     export interface ResourceBillingCycle {
         id: string;
+        anchor_day?: number;
         start?: number;
         end?: number;
     }

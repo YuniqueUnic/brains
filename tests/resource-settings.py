@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real isolated D1/R2 resource settings, quota recovery and policy invariants."""
 
+from datetime import datetime, timezone
 import concurrent.futures
 import copy
 import json
@@ -103,10 +104,16 @@ print(
 
 now = int(time.time())
 report = current()
+today = datetime.fromtimestamp(now, timezone.utc)
+this_month = datetime(today.year, today.month, 10, tzinfo=timezone.utc)
+def boundary(offset):
+    year, month = divmod(today.year * 12 + today.month - 1 + offset, 12)
+    return int(datetime(year, month + 1, 10, tzinfo=timezone.utc).timestamp())
+offset = -1 if today < this_month else 0
 cycles = copy.deepcopy(report["settings"]["billing_cycles"])
 for cycle in cycles:
     if cycle["id"] == "r2":
-        cycle.update(start=now - 3600, end=now + 3600)
+        cycle.update(start=boundary(offset), end=boundary(offset + 1))
 report = save(
     body(report, enforced=True, billing_cycles=cycles, policy={"fraction": 0.8})
 )
@@ -131,6 +138,17 @@ print(
     "Real source I/O is metered; editing an accounted billing boundary cannot reset allowance: PASS",
     flush=True,
 )
+
+before = {item["key"]: item["consumed"] for item in report["usage"] if item["rule"].startswith("r2-")}
+recurring = [{"id": "r2", "anchor_day": 10} if cycle["id"] == "r2" else cycle for cycle in cycles]
+report = save(body(report, billing_cycles=recurring))
+assert next(c for c in report["settings"]["billing_cycles"] if c["id"] == "r2") == {"id":"r2", "anchor_day":10}
+after = {item["key"]: item["consumed"] for item in current()["usage"] if item["rule"].startswith("r2-")}
+assert before.keys() == after.keys() and all(after[key] >= used for key, used in before.items())
+for invalid in ({"id":"r2","anchor_day":0},{"id":"r2","anchor_day":10,"start":0},{"id":"r2","anchor_day":11}):
+    save(body(report,billing_cycles=[invalid]), expected=400)
+assert current()["settings"]["revision"] == report["settings"]["revision"]
+print("A charged fixed period became recurring with identical boundaries and usage; invalid or overlapping edits were rejected: PASS", flush=True)
 
 worker = next(rule for rule in report["rules"] if rule["id"] == "worker-requests")
 report = save(

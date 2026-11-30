@@ -46,6 +46,9 @@ impl ResourceProfile {
     pub fn parse(json: &str) -> DomainResult<Self> {
         let profile: Self = serde_json::from_str(json)
             .map_err(|e| DomainError::InvalidArgument(format!("resource profile: {e}")))?;
+        for cycle in profile.context.billing_cycles.values().flatten() {
+            cycle.validate()?;
+        }
         let mut ids = BTreeSet::new();
         for rule in &profile.rules {
             if rule.id.is_empty() || !ids.insert(&rule.id) {

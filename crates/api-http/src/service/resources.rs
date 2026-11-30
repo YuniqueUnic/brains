@@ -72,10 +72,19 @@ async fn build_report(
         .context
         .billing_cycles
         .iter()
-        .map(|(id, window)| contract::ResourceBillingCycle {
-            id: id.clone(),
-            start: window.as_ref().map(|w| w.start),
-            end: window.as_ref().and_then(|w| w.end),
+        .map(|(id, cycle)| {
+            use brains_domain::resources::BillingCycle;
+            let (start, end, anchor_day) = match cycle {
+                Some(BillingCycle::Fixed { start, end }) => (Some(*start), Some(*end), None),
+                Some(BillingCycle::Monthly { anchor_day }) => (None, None, Some(*anchor_day)),
+                None => (None, None, None),
+            };
+            contract::ResourceBillingCycle {
+                id: id.clone(),
+                start,
+                end,
+                anchor_day,
+            }
         })
         .collect();
     let mut usage = control.usage.usage().await?;

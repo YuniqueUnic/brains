@@ -122,32 +122,19 @@ impl ResourceControl {
                     "unknown or duplicate billing cycle".into(),
                 ));
             }
-            let value = match (cycle.start, cycle.end) {
-                (None, None) => None,
-                (Some(start), Some(end)) if end > start => Some(UsageWindow {
-                    start,
-                    end: Some(end),
-                }),
-                _ => {
-                    return Err(DomainError::InvalidArgument(
-                        "billing period needs a start before its end".into(),
-                    ));
-                }
-            };
-            if profile
-                .context
-                .billing_cycles
-                .get(&cycle.id)
-                .and_then(Option::as_ref)
-                != value.as_ref()
-            {
+            let value = cycle.cycle()?;
+            let previous = profile.context.billing_cycles[&cycle.id].as_ref();
+            if previous != value.as_ref() {
                 let rules = profile.rules.iter().filter(|rule| {
                     matches!(&rule.window, Window::BillingCycle { r#ref } if r#ref == &cycle.id)
                 }).map(|rule| rule.id.clone()).collect::<Vec<_>>();
-                if let Some(end) = self.usage.latest_period_end(&rules).await?
-                    && value.as_ref().is_none_or(|window| window.start < end)
-                {
-                    return Err(DomainError::InvalidArgument("This billing period already has recorded usage. Keep its dates or enter the next non-overlapping period.".into()));
+                if let Some(end) = self.usage.latest_period_end(&rules).await? {
+                    let now = time::OffsetDateTime::now_utc();
+                    let old = previous.map(|c| c.window_at(now)).transpose()?;
+                    let new = value.as_ref().map(|c| c.window_at(now)).transpose()?;
+                    if new != old && new.is_none_or(|window| window.start < end) {
+                        return Err(DomainError::InvalidArgument("This billing period already has recorded usage. Keep its dates or enter the next non-overlapping period.".into()));
+                    }
                 }
             }
             profile.context.billing_cycles.insert(cycle.id, value);

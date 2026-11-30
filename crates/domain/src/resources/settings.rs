@@ -23,8 +23,26 @@ pub struct RuleUpdate {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BillingCycleUpdate {
     pub id: String,
+    pub anchor_day: Option<u8>,
     pub start: Option<i64>,
     pub end: Option<i64>,
+}
+
+impl BillingCycleUpdate {
+    pub fn cycle(&self) -> crate::DomainResult<Option<BillingCycle>> {
+        let value = match (self.anchor_day, self.start, self.end) {
+            (None, None, None) => return Ok(None),
+            (Some(anchor_day), None, None) => BillingCycle::Monthly { anchor_day },
+            (None, Some(start), Some(end)) => BillingCycle::Fixed { start, end },
+            _ => {
+                return Err(crate::DomainError::InvalidArgument(
+                    "enter either a monthly billing day or both fixed period dates".into(),
+                ));
+            }
+        };
+        value.validate()?;
+        Ok(Some(value))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

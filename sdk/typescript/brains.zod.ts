@@ -199,6 +199,8 @@ import { xjson } from "xidl-typescript-codec";
 
                 id: z.string(),
 
+                anchor_day: z.number().int().nonnegative().nullish().transform((value) => value ?? undefined),
+
                 start: z.number().int().nullish().transform((value) => value ?? undefined),
 
                 end: z.number().int().nullish().transform((value) => value ?? undefined)

@@ -1058,6 +1058,11 @@
       },
       "brains.ResourceBillingCycle": {
         "properties": {
+          "anchor_day": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "end": {
             "format": "int64",
             "type": "integer"

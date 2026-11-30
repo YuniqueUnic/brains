@@ -25,6 +25,23 @@ export function ResourceBillingPeriods({
             <legend className="mb-1 text-body-sm">
               {serviceLabel(cycle.id, t)}
             </legend>
+            <label className="space-y-1 text-meta-lg sm:col-span-2">
+              <span>{t("monthlyDay")}</span>
+              <Input
+                aria-label={t("periodDay", { service: serviceLabel(cycle.id, t) })}
+                type="number"
+                min={1}
+                max={31}
+                step={1}
+                value={cycle.anchor_day ?? ""}
+                onChange={({ target }) => {
+                  const update = target.value === ""
+                    ? { ...cycle, anchor_day: undefined }
+                    : { id: cycle.id, anchor_day: target.valueAsNumber };
+                  onChange(cycles.map((item) => item.id === cycle.id ? update : item));
+                }}
+              />
+            </label>
             {(["start", "end"] as const).map((key) => (
               <label key={key} className="space-y-1 text-meta-lg">
                 <span>{t(key === "start" ? "starts" : "ends")}</span>
@@ -38,7 +55,11 @@ export function ResourceBillingPeriods({
                     onChange(
                       cycles.map((item) =>
                         item.id === cycle.id
-                          ? { ...item, [key]: utcSeconds(event.target.value) }
+                          ? {
+                              ...item,
+                              anchor_day: undefined,
+                              [key]: utcSeconds(event.target.value),
+                            }
                           : item,
                       ),
                     )
