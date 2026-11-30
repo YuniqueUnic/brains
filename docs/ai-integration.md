@@ -51,15 +51,15 @@ browser flows). Agents can simply use the bearer token on every call.
 
 ## Write etiquette for agents
 
-1. **Recall at task start**: read the scope's checkpoint
-   (`bsx checkpoint show <scope>`, i.e. `<scope>/checkpoint.md`), then the
+1. **Recall at task start**: read the scope's existing checkpoint
+   (`bsx checkpoint show <scope>`, i.e. `<scope>/checkpoint.md`), which returns empty output for a new scope, then the
    scope index, then search. Treat what you find as dated background;
    re-check facts that can change; the user's current instruction wins over
    remembered conclusions.
 2. **Search before you write** — avoid duplicate topics:
    `POST /search` with JSON `{"q":"<keyword>","mode":"fts"}`.
 3. **One topic per file**; the filename is the address of the idea. Split long
-   notes and cross-link with `[[wiki-link]]` (backlinks are served).
+   notes and cross-link with standard Markdown links such as `[topic](topic.md)`.
 4. **Conditional writes only.** Create with `If-None-Match: *`; update with
    `If-Match: "<revision>"`. On `412` (`REVISION_CONFLICT`, body carries
    `current_revision`): re-read, merge, retry. Never blind-overwrite.
@@ -83,7 +83,7 @@ browser flows). Agents can simply use the bearer token on every call.
    write rejections. Filter them with
    `POST /files/query {"source":"index","status":"...","trust":"...","stale":true}`
    or the same keys on `POST /search`; the CLI mirrors them as
-   `bsx ls --status draft --trust unverified --stale` and
+   `bsx ls --source index --status draft --trust unverified --stale` and
    `bsx search <q> --status draft`.
 8. **Record or skip deliberately.** Record: user decisions, preferences and
    corrections (with the reason); facts reused across sessions; verified,
@@ -155,13 +155,15 @@ tampered cursor), `UNAUTHENTICATED` (401), `FORBIDDEN` (403, scope gap),
 ## Deployment (see runbook for the full checklist)
 
 - Local: `brains-server --data-dir DIR --token T --web-dist apps/web/dist`
-  — first boot seeds five template notes (README, usage guide, AI guide,
-  memory-writing guide and inbox) into an empty vault, unless `--no-seed` is set.
+  — first boot seeds six template notes (README, usage guide, AI guide,
+  memory-writing guide, HTTP reference and inbox) into an empty vault, unless `--no-seed` is set.
 - Cloud (Cloudflare Workers + R2 + D1): `git tag v*` publishes binaries and
   the worker bundle (GitHub Release); the `Deploy` workflow ships the worker
   when repo secrets `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` are set.
   Push template content into a fresh cloud vault with:
   `bsx --profile <cloud> seed`.
+
+A Markdown prose line beginning with `Inference:` or `推断：` opts a claim into the inference checks. Machine-generated drafts also qualify. Code examples and inline code are excluded from marker and footnote checks. To omit a rule for one note, put its stable code in the frontmatter, for example `check: {ignore: [inferred-unsupported]}`. Unknown rule names produce a frontmatter warning, including when the malformed list tries to suppress that warning. On an existing vault, `bsx reindex --all-pages` refreshes stored titles and links under the updated Markdown parser.
 
 ## Where this file lives in the vault
 
@@ -171,6 +173,6 @@ rules without leaving the store.
 
 `bsx seed` creates missing template paths and skips existing paths; it does not
 overwrite a user's edited guides. To adopt updated text in an existing vault,
-read and compare that note, then explicitly update it with its current revision.
+run `bsx seed --refresh`. It upgrades exact copies of earlier templates, lists edited paths, and preserves their revisions. Five local guides cover the CLI. A server profile also seeds `docs/http-api.md` and a server-specific README.
 
 查询参数使用 JSON 正文；例如 `{"source":"index","tags":["agent-memory","photon"]}` 同时匹配两个完整标签。包含逗号的标签保持一个数组元素。`literal` 搜索同时检查路径、标题和正文；分页时原样传回 cursor，保持条件不变。Cookie 请求包括查询 POST 也要带 Origin 和 CSRF，Bearer 请求无需 CSRF。

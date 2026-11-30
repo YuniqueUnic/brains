@@ -98,7 +98,7 @@ def exercise_path_subtrees(cli, profile):
 
 
 @contextmanager
-def native_server(root, data_dir, vault, binary=None, token=None, register_token=True):
+def native_server(root, data_dir, vault, binary=None, token=None, register_token=True, *, seed_templates=False):
     token = token or secrets.token_urlsafe(32)
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -106,12 +106,12 @@ def native_server(root, data_dir, vault, binary=None, token=None, register_token
     base = f"http://127.0.0.1:{port}"
     with (root / f"server-{port}.log").open("w+") as log:
         env = {key: value for key, value in os.environ.items()
-               if key not in ("BRAINS_TOKEN", "BRAINS_TOKEN_FILE")}
+               if key not in ("BRAINS_TOKEN", "BRAINS_TOKEN_FILE", "BRAINS_NO_SEED")}
         if register_token:
             env["BRAINS_TOKEN"] = token
         server = subprocess.Popen([
             str(binary or SERVER_BIN), "--data-dir", str(data_dir),
-            "--bind", "127.0.0.1", "--port", str(port), "--vault", vault, "--no-seed",
+            "--bind", "127.0.0.1", "--port", str(port), "--vault", vault, *([] if seed_templates else ["--no-seed"]),
         ], env=env, stdout=log, stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
         try:

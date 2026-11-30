@@ -12,6 +12,7 @@ pub mod import;
 pub mod library;
 pub mod local;
 pub mod okf;
+pub mod seed;
 pub mod sync;
 #[cfg(feature = "url-import")]
 pub mod url_import;

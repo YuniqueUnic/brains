@@ -26,10 +26,104 @@ class LocalWorkflows(unittest.TestCase):
         self.root = Path(temporary.name)
         self.data = self.root / "offline"
         self.cli = Cli(self.root)
-        self.cli("local", "init", self.data)
+        self.init_output = self.cli("local", "init", self.data)
 
     def rows(self, profile, *args):
         return [json.loads(line) for line in self.cli(profile, *args).splitlines()]
+
+    def test_given_fresh_local_and_server_vaults_when_an_agent_follows_the_starter_guides(self):
+        self.assertIn(b"bsx --profile local seed", self.init_output)
+        cli = self.cli
+        self.assertIn(b"5 seeded", cli("local", "seed"))
+        with native_server(self.root, self.root / "server", "guides", seed_templates=True) as (url, token):
+            cli.remote("server", url, token)
+            cli("denied", "profile", "add", "denied", "--url", url)
+            cli("denied", "checkpoint", "show", "research", expected=4)
+            cli("denied", "seed", "--refresh", expected=4)
+            for profile, count in [("local", 5), ("server", 6)]:
+                with self.subTest(profile=profile):
+                    self.assertIn(b"0 seeded", cli(profile, "seed"))
+                    self.assertEqual(json.loads(cli(profile, "check", "--json")),
+                                     {"checked": count, "skipped": 0, "findings": []})
+                    readme = cli(profile, "cat", "README.md")
+                    self.assertEqual(b"login" in readme, profile == "server")
+                    self.assertNotIn(b"If-Match", cli(profile, "cat", "docs/ai-guide.md"))
+                    if profile == "local":
+                        cli(profile, "stat", "docs/http-api.md", expected=3)
+                    else:
+                        self.assertIn(b"If-Match", cli(profile, "cat", "docs/http-api.md"))
+                    self.assertEqual(cli(profile, "checkpoint", "show", "research"), b"")
+                    cli(profile, "checkpoint", "update", "research", "--create", data=b"# What we learned\n")
+                    self.assertIn(b"What we learned", cli(profile, "checkpoint", "show", "research"))
+                    checkpoint = "research/checkpoint.md"
+                    if profile == "local":
+                        revision = cli.stat(profile, checkpoint)["revision"]
+                        record = self.data / "vaults" / "default" / "revisions" / f"{revision}.json"
+                        hidden = record.with_suffix(".saved")
+                        record.rename(hidden)
+                        try:
+                            cli(profile, "checkpoint", "show", "research", expected=3)
+                        finally:
+                            hidden.rename(record)
+
+                    cli(profile, "rm", checkpoint, "--if-revision", cli.stat(profile, checkpoint)["revision"])
+                    cli(profile, "checkpoint", "show", "research", expected=3)
+
+                    path = "notes/review.md"
+                    examples = ("Ordinary inferred prose about 推断 and inferred-unsupported.\n\n"
+                                "`Inference: [^inline]`\n\n````md\n推断：[^code]\n```\nInference: example\n````\n"
+                                "~~~text\nInference: fenced\n~~~\n\n    Inference: indented\n\n"
+                                "[^definition]: declared, never cited\n")
+                    cli(profile, "put", path, "--create", data=examples.encode())
+                    self.assertEqual(json.loads(cli(profile, "check", "--json"))["findings"], [])
+                    cli.put(profile, path, (examples + "\n- **Inference:** a measured claim [^real].\n"
+                                            "\n`confidence: high`\n").encode())
+                    def rules():
+                        return [x["rule"] for x in json.loads(cli(profile, "check", "--json", expected=10))["findings"]]
+                    self.assertEqual(rules(), ["footnote-without-source"] + ["inferred-unsupported"] * 3)
+                    cli.put(profile, path, b"---\ncheck: {ignore: [inferred-unsupported, frontmatter, typo]}\n---\nInference: [^real]\n")
+                    self.assertEqual(rules(), ["footnote-without-source", "frontmatter"])
+                    cli.put(profile, path, b"---\ngenerated: {by: process:study}\nstatus: draft\n---\nNo body marker.\n")
+                    self.assertEqual(rules(), ["inferred-unsupported"] * 3 + ["unconfirmed"])
+                    cli.put(profile, path, b"---\nsources: [{id: real, resource: record}]\nstale_after: '2999-01-01'\n---\nInference: likely [^real]. Confidence: moderate.\n")
+                    self.assertEqual(json.loads(cli(profile, "check", "--json"))["findings"], [])
+            for path in ("docs/ai-guide.md", "docs/brains-guide.md", "docs/memory-writing.md", "inbox/README.md"):
+                local, remote = (cli.stat(profile, path) for profile in ("local", "server"))
+                self.assertEqual((local["sha256"], local["media_type"]), (remote["sha256"], remote["media_type"]))
+
+    def test_given_old_and_custom_guides_when_refreshing_only_pristine_versions_advance(self):
+        cli = self.cli
+        with native_server(self.root, self.root / "legacy", "guides") as (url, token):
+            cli.remote("remote", url, token)
+            for profile, release in [("local", "v0.3.0"), ("remote", "v0.9.1")]:
+                with self.subTest(profile=profile):
+                    old = (REPO / "tests" / "fixtures" / "seed" / f"README-{release}.md").read_bytes()
+                    edited = "docs/ai-guide.md"
+                    wrong_path = "docs/brains-guide.md"
+                    deleted = "docs/memory-writing.md"
+                    for path, body in [("README.md", old), (edited, old + b" "), (wrong_path, old), (deleted, b"retired")]:
+                        cli(profile, "put", path, "--create", data=body)
+                    cli(profile, "rm", deleted, "--if-revision", cli.stat(profile, deleted)["revision"])
+                    def heads():
+                        return {x["path"]: x["revision"] for x in self.rows(profile, "ls", "--deleted", "--json")}
+                    baseline = heads()
+                    cli(profile, "seed")
+                    after_seed = heads()
+                    self.assertEqual({p: after_seed[p] for p in baseline}, baseline)
+                    output = cli(profile, "seed", "--refresh")
+                    self.assertIn(b"refreshed README.md", output)
+                    self.assertIn(f"skipped edited {edited}".encode(), output)
+                    self.assertIn(f"skipped edited {wrong_path}".encode(), output)
+                    after = heads()
+                    self.assertNotEqual(after["README.md"], baseline["README.md"])
+                    self.assertEqual(cli(profile, "show", "README.md", "--revision", baseline["README.md"]), old)
+                    self.assertEqual(cli(profile, "cat", edited), old + b" ")
+                    self.assertEqual(cli(profile, "cat", wrong_path), old)
+                    for path in (edited, wrong_path, deleted):
+                        self.assertEqual(after[path], baseline[path])
+                    cli(profile, "cat", deleted, expected=3)
+                    self.assertIn(b"0 refreshed", cli(profile, "seed", "--refresh"))
+                    self.assertEqual(heads(), after)
 
     def test_build_identity_is_reported_by_the_running_instance(self):
         """Given CLI/server binaries, version and instance reports agree without starting on --version."""
