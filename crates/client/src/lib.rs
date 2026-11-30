@@ -13,6 +13,7 @@ pub mod import;
 pub mod library;
 pub mod local;
 pub mod okf;
+pub mod refactor;
 pub mod retry;
 pub mod seed;
 pub mod sync;
@@ -391,9 +392,10 @@ impl Library for BrainClient {
         // The IDL declares 409 as TransferConflict with the same result body:
         // the target has been committed, so callers must see the partial outcome.
         if response.status() == reqwest::StatusCode::CONFLICT {
-            return response
-                .json()
-                .map_err(|e| ClientError::transport(format!("transfer result: {e}")));
+            let bytes = response.bytes().map_err(ClientError::http_io)?;
+            return serde_json::from_slice(&bytes).map_err(|e| {
+                ClientError::transport(format!("invalid partial transfer response: {e}"))
+            });
         }
         self.expect_json(response)
     }

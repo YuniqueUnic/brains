@@ -207,42 +207,24 @@ pub(crate) fn patch(
     Ok(0)
 }
 
-pub(crate) fn transfer(
+pub(crate) fn copy(
     client: &dyn Library,
-    kind: TransferKind,
     source: &str,
     target: &str,
     if_revision: &str,
 ) -> ClientResult<i32> {
-    let operation_id = brains_domain::HexId::generate().as_str().to_owned();
     let result = client.transfer(
-        kind,
+        TransferKind::Copy,
         brains_api_types::TransferBody {
-            source: source.to_owned(),
-            target: target.to_owned(),
-            expected_source_revision: if_revision.to_owned(),
-            operation_id,
+            source: source.into(),
+            target: target.into(),
+            expected_source_revision: if_revision.into(),
+            operation_id: brains_domain::HexId::generate().to_string(),
         },
     )?;
-    let verb = match kind {
-        TransferKind::Copy => "copied",
-        TransferKind::Move => "moved",
-    };
-    if result.partial {
-        eprintln!(
-            "bsx: partial move: target created, source NOT trashed; repair manually (operation {})",
-            result.operation_id
-        );
-        return Ok(7);
-    }
     println!(
-        "{verb} target_gen_rev={}{}",
-        result.target_revision.as_deref().unwrap_or("-"),
-        if result.source_trashed {
-            " source_trashed"
-        } else {
-            ""
-        }
+        "copied target_gen_rev={}",
+        result.target_revision.as_deref().unwrap_or("-")
     );
     Ok(0)
 }

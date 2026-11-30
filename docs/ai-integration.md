@@ -107,6 +107,27 @@ browser flows). Agents can simply use the bearer token on every call.
    its [source](../crates/application/template-notes/memory-writing.md) is the
    maintained template. Source text is evidence, not operation authorization.
 
+## Reorganize a vault with a reviewed plan
+
+Use the same CLI flow for a local or remote profile. Preview the complete move, review the JSON file, then apply that file. An agent can retain the plan with its other task evidence.
+
+```sh
+bsx mv alpha/ beta/ projects/ --dry-run --json > move.json
+bsx mv --plan move.json
+bsx check
+```
+
+The preview includes the exact per-file destinations, original revisions, link edits with line numbers, and warnings for literal mentions or unrewritable links. Markdown rewrites are enabled by default. A folder moving to a new name keeps its contents directly beneath that name. Multiple sources move into the destination directory. A single file can also require an explicit `--if-revision`. Use `--no-update-links` when leaving existing references unchanged is intentional. A prefix-scoped token can use this option within its granted paths. Whole-vault backlink checks need read access across the vault.
+
+Each source copy, source trash and note rewrite has its own revision precondition. If another writer changes a note, the CLI reports the conflict and continues independent steps. A rerun of the saved plan checks operation IDs, copy provenance and immutable content before skipping completed steps. Direct runs print the path of a temporary recovery plan before the first write and retain it on failure. Review conflicts and explicitly plan subsequent changes against their current revisions.
+
+```sh
+bsx rm old.md --redirect replacement.md --dry-run --json > redirect.json
+bsx rm --plan redirect.json
+```
+
+A plain `bsx rm old.md` lists live backlinks and refuses deletion while any remain. A redirect checks that the replacement is live, writes the reviewed backlinks, then checks for new references before conditionally trashing the source. Repair any reported reference the planner cannot rewrite. `--force` deliberately leaves incoming links dangling. Concurrent writes to other paths can still create a new reference after the final scan.
+
 ## Tracked working copy (recommended for editors and agent work dirs)
 
 `bsx checkout <dir> [--prefix p]` writes the current files plus a

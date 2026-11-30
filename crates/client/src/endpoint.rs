@@ -18,6 +18,9 @@ pub trait FileEndpoint {
     fn repair_page(&self, cursor: Option<&str>, size: usize) -> ClientResult<ReindexPage>;
 
     fn current_files(&self) -> ClientResult<Vec<Entry>> {
+        self.files_under(None)
+    }
+    fn files_under(&self, prefix: Option<&str>) -> ClientResult<Vec<Entry>> {
         let mut files = Vec::new();
         let mut paths = std::collections::BTreeSet::new();
         let mut cursors = std::collections::BTreeSet::new();
@@ -26,6 +29,7 @@ pub trait FileEndpoint {
             let query = brains_application::listing::ListQuery {
                 source: brains_application::listing::ListSource::Store,
                 include_deleted: true,
+                prefix: prefix.map(str::to_owned),
                 limit: 100,
                 cursor: cursor.clone(),
                 ..Default::default()

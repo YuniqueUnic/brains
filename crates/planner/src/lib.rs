@@ -1,6 +1,7 @@
 //! Plan vault refactorings from pinned file snapshots without reading or changing storage.
 
 mod moves;
+mod references;
 mod resume;
 mod rewrite;
 mod syntax;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PLAN_VERSION: u32 = 1;
+pub use references::referrers;
 pub use resume::{NextStep, Receipt};
 pub use rewrite::{Edit, Rewrite, RewriteBase, Warning, WarningKind};
 

@@ -6,6 +6,7 @@ pub(crate) mod checkpoint;
 pub(crate) mod convert;
 pub(crate) mod files;
 pub(crate) mod query;
+pub(crate) mod refactor;
 pub(crate) mod sync;
 pub(crate) mod system;
 pub(crate) mod update;
