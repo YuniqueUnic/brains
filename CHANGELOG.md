@@ -27,6 +27,14 @@
 
 * `bsx cp`/`mv`/`patch`/`diff` help text no longer leaks internal planning annotations like `(P1)`.
 
+## [0.10.0](https://github.com/YuniqueUnic/brains/compare/v0.9.2...v0.10.0) (2026-11-30)
+
+
+### Features
+
+* **cli:** apply and resume reviewed vault moves and redirects ([#124](https://github.com/YuniqueUnic/brains/issues/124)) ([fcc8236](https://github.com/YuniqueUnic/brains/commit/fcc8236beb93c488481f9f6e599c866c156a51f8))
+* **refactor:** share revision-pinned vault move plans across SDKs ([#122](https://github.com/YuniqueUnic/brains/issues/122)) ([24c9b07](https://github.com/YuniqueUnic/brains/commit/24c9b07a0a830c8db7619174bc91a916cf288d74))
+
 ## [0.9.2](https://github.com/YuniqueUnic/brains/compare/v0.9.1...v0.9.2) (2026-11-30)
 
 
