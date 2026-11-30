@@ -119,6 +119,9 @@ enum Command {
     /// Walk the reachable history of a path.
     History {
         path: String,
+        /// Continue at the immutable source revision of each copy or move.
+        #[arg(long)]
+        follow: bool,
         #[arg(long)]
         json: bool,
     },
@@ -170,7 +173,11 @@ enum Command {
     },
     /// Outbound links or backlinks of a path.
     Links {
-        path: String,
+        #[arg(required_unless_present = "prefix", conflicts_with = "prefix")]
+        path: Option<String>,
+        /// Query backlinks to files anywhere under this directory.
+        #[arg(long, requires = "backlinks")]
+        prefix: Option<String>,
         #[arg(long)]
         backlinks: bool,
         #[arg(long)]
@@ -344,6 +351,9 @@ enum Command {
     /// Write local changes with the manifest's CAS preconditions.
     Push {
         directory: std::path::PathBuf,
+        /// Preserve link destinations when pushing detected renames.
+        #[arg(long)]
+        no_update_links: bool,
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
@@ -592,7 +602,9 @@ pub(crate) fn run() -> i32 {
             operation_id,
         ),
         Command::Rm(args) => commands::refactor::remove(client, &connection, args),
-        Command::History { path, json } => commands::files::history(client, &path, json),
+        Command::History { path, follow, json } => {
+            commands::files::history(client, &path, follow, json)
+        }
         Command::Show {
             path,
             revision,
@@ -620,9 +632,10 @@ pub(crate) fn run() -> i32 {
         ),
         Command::Links {
             path,
+            prefix,
             backlinks,
             json,
-        } => commands::query::links(client, &path, backlinks, json),
+        } => commands::query::links(client, path.as_deref(), prefix.as_deref(), backlinks, json),
         Command::Patch {
             path,
             if_revision,
@@ -720,8 +733,9 @@ pub(crate) fn run() -> i32 {
         Command::Push {
             directory,
             dry_run,
+            no_update_links,
             json,
-        } => commands::working_copy::push(client, &directory, dry_run, json),
+        } => commands::working_copy::push(client, &directory, dry_run, !no_update_links, json),
     };
 
     match result {

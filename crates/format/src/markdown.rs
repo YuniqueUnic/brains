@@ -3,9 +3,11 @@
 //! code blocks never contribute links. Wikilinks are intentionally not
 //! indexed in P0 (design §6.1: ambiguous `[[x]]` must not be auto-resolved).
 
+mod headings;
+pub use headings::HeadingSlugs;
 mod references;
 mod spans;
-pub use references::{reader_target, reference_stem};
+pub use references::{DocumentLink, has_anchor, reader_target, reference_stem};
 pub use spans::{Markdown, MarkdownSpan, SpanKind};
 
 use brains_domain::VaultPath;

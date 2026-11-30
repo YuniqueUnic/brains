@@ -144,7 +144,7 @@ export function PropertiesPanel({
     setViewing({ rev, kind: "binary" });
     setViewMode("preview");
     const current = () => pathRef.current === requestedPath && previewRunRef.current === run;
-    void revisionPreviewFor(path, rev.revision, rev.content?.media_type ?? "application/octet-stream").then(
+    void revisionPreviewFor(rev.path, rev.revision, rev.content?.media_type ?? "application/octet-stream").then(
       content => { if (current()) setViewing({ rev, ...content }); },
       () => { if (current()) setViewing({ rev, kind: "binary" }); },
     );
@@ -294,7 +294,7 @@ export function PropertiesPanel({
               })}
             </DialogTitle>
             <DialogDescription>
-              {viewing?.rev.content?.media_type ?? ""}
+              {viewing?.rev.path} · {viewing?.rev.content?.media_type ?? ""}
             </DialogDescription>
           </DialogHeader>
           {viewing?.kind === "text" && (
@@ -335,7 +335,7 @@ export function PropertiesPanel({
             <Button variant="outline" onClick={closePreview}>
               {t("close")}
             </Button>
-            {viewing && viewing.rev.action !== "trash" && viewing.rev.revision !== revision && (
+            {viewing && viewing.rev.path === path && viewing.rev.action !== "trash" && viewing.rev.revision !== revision && (
               <Button
                 variant="default"
                 data-testid="restore-from-view"

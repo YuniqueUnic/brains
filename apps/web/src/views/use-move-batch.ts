@@ -1,124 +1,105 @@
+import { useRef, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
-import { api } from "../api/client";
+import { applyMove, reviewMove, undoMove, type MoveResult, type ReviewedMove } from "../api/refactor";
+import { flushDrafts, relocateDraft } from "../components/editor/editor-settings";
 
-/*
- * Batch move, shared by drag&drop and the move dialog: folders travel as
- * folders (children keep their relative structure), files move one by one.
- * Moving a folder into itself or a descendant is refused up front, like
- * every OS file manager. The editor reopens the moved document only after
- * the listing refreshes.
- */
+type PathMove = { source: string; target: string };
+
 export function useMoveBatch({
-  liveFiles,
-  entryRevision,
-  refreshFiles,
-  fail,
-  requestOpen,
-  setBatchRunning,
-  clearSelection,
-  isEditorPath,
-  t,
+  entryRevision, refreshFiles, fail, requestOpen, setBatchRunning, setSelected, editorPath, dirtyPath, reloadClean, t,
 }: {
-  liveFiles: { path: string }[];
   entryRevision: (path: string) => string | undefined;
   refreshFiles: () => Promise<void>;
   fail: (error: unknown) => void;
   requestOpen: (path: string) => void;
   setBatchRunning: (running: boolean) => void;
-  /** Dropped paths go stale the moment the move lands. */
-  clearSelection: () => void;
-  /** Whether the open editor currently holds this path (it gets reopened). */
-  isEditorPath: (path: string) => boolean;
+  setSelected: Dispatch<SetStateAction<Set<string>>>;
+  editorPath: () => string | undefined;
+  dirtyPath: () => string | undefined;
+  reloadClean: (path: string) => void;
   t: (key: string, vars?: Record<string, unknown>) => string;
 }) {
-  return (entries: { path: string; isFolder: boolean }[], into: string) => {
-    const movable = entries.filter((entry) => {
-      if (!entry.isFolder) return true;
-      const plain = entry.path.replace(/\/+$/, "");
-      return into !== plain && !into.startsWith(`${plain}/`);
-    });
-    const refused = entries.length - movable.length;
-    if (movable.length === 0) {
-      if (refused > 0) toast.warning(t("moveIntoSelf"));
-      return;
+  const busy = useRef(false);
+
+  async function refresh(moves: PathMove[], rewritten: string[]) {
+    flushDrafts();
+    const moved = new Map(moves.map(m => [m.source, m.target]));
+    for (const [from, to] of moved) relocateDraft(from, to);
+    setSelected(prev => new Set([...prev].map(p => moved.get(p) ?? p)));
+    try { await refreshFiles(); } catch (error) { fail(error); }
+    const path = editorPath();
+    if (!path) return;
+    const target = moved.get(path);
+    if (target) requestOpen(target);
+    else if (rewritten.includes(path) && dirtyPath() !== path) reloadClean(path);
+  }
+
+  function guard(review: ReviewedMove) {
+    const path = dirtyPath();
+    if (path && (review.plan.moves.some(m => m.source === path || m.target === path)
+      || review.plan.review.rewrites.some(r => r.path === path))) {
+      throw new Error(t("moveUnsaved", { path }));
     }
-    void (async () => {
-      setBatchRunning(true);
-      clearSelection();
-      const failed: string[] = [];
-      let done = 0;
-      let movedOpenTarget: string | null = null;
-      for (const entry of movable) {
-        if (entry.isFolder) {
-          const prefix = entry.path.endsWith("/") ? entry.path : `${entry.path}/`;
-          const name = prefix.slice(0, -1).split("/").pop() ?? prefix;
-          const destBase = into ? `${into}/${name}` : name;
-          const moves: { source: string; target: string }[] = [];
-          for (const file of liveFiles.filter((one) => one.path.startsWith(prefix))) {
-            const target = `${destBase}/${file.path.slice(prefix.length)}`;
-            if (target !== file.path) moves.push({ source: file.path, target });
-          }
-          for (const move of moves) {
-            const revision = entryRevision(move.source);
-            if (!revision) {
-              failed.push(move.source);
-              continue;
-            }
-            try {
-              const result = await api.move(move.source, move.target, revision);
-              if (result.error || result.partial) {
-                failed.push(move.source);
-                continue;
-              }
-              done += 1;
-              if (isEditorPath(move.source)) movedOpenTarget = move.target;
-            } catch {
-              failed.push(move.source);
-            }
-          }
-        } else {
-          const name = entry.path.split("/").pop() ?? entry.path;
-          const target = into ? `${into}/${name}` : name;
-          if (target === entry.path) continue;
-          const revision = entryRevision(entry.path);
-          if (!revision) {
-            failed.push(entry.path);
-            continue;
-          }
-          try {
-            const result = await api.move(entry.path, target, revision);
-            if (result.error || result.partial) {
-              failed.push(entry.path);
-              continue;
-            }
-            done += 1;
-            if (isEditorPath(entry.path)) movedOpenTarget = target;
-          } catch {
-            failed.push(entry.path);
-          }
-        }
-      }
-      setBatchRunning(false);
+  }
+
+  async function run(work: () => Promise<void>) {
+    if (busy.current) return;
+    busy.current = true;
+    setBatchRunning(true);
+    try { await work(); } catch (error) { fail(error); }
+    finally { busy.current = false; setBatchRunning(false); }
+  }
+
+  function undo(review: ReviewedMove, result: MoveResult) {
+    void run(async () => {
       try {
-        await refreshFiles();
+        guard(review);
+        await undoMove(review, result.undo);
+        await refresh(result.moved.map(m => ({ source: m.target, target: m.source })), review.plan.review.rewrites.map(r => r.path));
+        toast.success(t("moveUndone"));
       } catch (error) {
-        fail(error);
+        try { await refreshFiles(); } catch (refreshError) { fail(refreshError); }
+        toast.error(t("moveUndoFailed"), { description: String(error), duration: 15000,
+          action: { label: t("moveRetry"), onClick: () => undo(review, result) } });
       }
-      if (movedOpenTarget) requestOpen(movedOpenTarget);
-      if (failed.length > 0) {
-        toast.warning(
-          t("batchPartial", {
-            done,
-            failed: failed.length,
-            detail: failed.slice(0, 3).join("、"),
-          }),
-        );
-      } else if (done > 0 || refused > 0) {
-        if (refused > 0) toast.warning(t("moveIntoSelf"));
-        if (done > 0) {
-          toast.success(t("moveDone", { count: done, destination: into === "" ? "/" : into }));
+    });
+  }
+
+  async function apply(review: ReviewedMove, previous = new Set<string>()) {
+    guard(review);
+    const result = await applyMove(review);
+    const changes = result.moved.filter(m => !previous.has(m.source));
+    for (const { source } of changes) previous.add(source);
+    await refresh(changes, review.plan.review.rewrites.map(r => r.path));
+    if (result.errors.length) {
+      toast.warning(t("batchPartial", { done: result.moved.length + result.notes, failed: result.errors.length, detail: result.errors.join("\n") }), {
+        duration: 15000, action: { label: t("moveRetry"), onClick: () => { void run(() => apply(review, previous)); } },
+      });
+    } else {
+      toast.success(t("moveSummary", { files: t("moveFiles", { count: result.moved.length }), links: t("moveLinks", { count: result.links }), notes: t("moveNotes", { count: result.notes }) }), {
+        duration: 12000, action: result.undo.length ? { label: t("moveUndo"), onClick: () => undo(review, result) } : undefined,
+      });
+    }
+  }
+
+  return {
+    rename: (source: string, target: string) =>
+      void run(async () => apply(await reviewMove([source], target, "exact", entryRevision))),
+    moveBatch: (entries: { path: string; isFolder: boolean }[], into: string) => {
+      const destination = into.replace(/\/+$/, "");
+      const sources: string[] = [];
+      for (const entry of entries) {
+        const path = entry.path.replace(/\/+$/, "");
+        const slash = path.lastIndexOf("/");
+        if ((slash < 0 ? "" : path.slice(0, slash)) === destination) continue;
+        if (entry.isFolder && (path === destination || destination.startsWith(path + "/"))) {
+          toast.warning(t("moveIntoSelf"));
+          continue;
         }
+        sources.push(entry.isFolder ? path + "/" : path);
       }
-    })();
+      if (!sources.length) return;
+      void run(async () => apply(await reviewMove(sources, into, "into", entryRevision)));
+    },
   };
 }

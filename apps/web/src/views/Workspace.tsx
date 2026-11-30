@@ -15,17 +15,15 @@ import { TopBar, type UploadIntent } from "../components/shell/top-bar";
 import { SettingsDialog, type SettingsTab } from "../components/shell/settings-dialog";
 import { Sidebar, type WorkspaceMode } from "../components/shell/sidebar";
 import { FileTree, collectFolders, type TreeActions } from "../components/tree/file-tree";
-import { expandEntry } from "../components/tree/selection";
+import { duplicateTarget, expandEntry } from "../components/tree/selection";
 import { CommandPalette } from "../components/search/command-palette";
 import EditorPane from "../components/EditorPane";
 import { type EditorState } from "../components/editor/editor-core";
-import { clearDraft, readDraft, writeDraft } from "../components/editor/editor-settings";
+import { clearDraft } from "../components/editor/editor-settings";
 import { PropertiesPanel } from "../components/properties/properties-panel";
 import { TrashList } from "../components/trash/trash-list";
 import { TrashViewer } from "../components/trash/trash-viewer";
-import {
-  UploadConflictDialog,
-} from "../components/upload/upload-conflict-dialog";
+import { UploadConflictDialog } from "../components/upload/upload-conflict-dialog";
 import { UploadProgress } from "../components/upload/upload-progress";
 import { useUpload } from "../components/upload/use-upload";
 import { UploadInputs } from "../components/upload/upload-inputs";
@@ -206,7 +204,6 @@ export default function Workspace({
     else void importFromClipboard();
   };
 
-  // ---- Open / guard ------------------------------------------------------
 
   const openRunRef = useRef(0);
   const openControllerRef = useRef<AbortController | null>(null);
@@ -266,7 +263,6 @@ export default function Workspace({
   navigationRef.current = navigation;
   const requestOpen = useCallback((path: string) => navigationRef.current.navigate(path), []);
 
-  // ---- Tree actions ------------------------------------------------------
 
   // The sidebar listing is refreshed on mutations made OUTSIDE the editor;
   // an explicit editor save updates only the editor state, so for the open
@@ -284,50 +280,27 @@ export default function Workspace({
     return liveFiles.find((entry) => entry.path === path)?.revision;
   };
 
+  const { rename, moveBatch } = useMoveBatch({
+    entryRevision, refreshFiles, fail, requestOpen, setBatchRunning, setSelected, t,
+    editorPath: () => {
+      const current = editorRef.current;
+      return current.kind === "empty" || current.kind === "loading" ? undefined : current.path;
+    },
+    dirtyPath: () => {
+      const current = editorRef.current;
+      return current.kind === "dirty" || current.kind === "saving" || current.kind === "conflict" || current.kind === "error"
+        ? current.path : undefined;
+    },
+    reloadClean: path => { void openFile(path); },
+  });
+
   const treeActions: TreeActions = {
     onOpen: requestOpen,
     onStartRename: (path) => setRenaming(path || null),
     onCancelRename: () => setRenaming(null),
     onCommitRename: (from, to) => {
       setRenaming(null);
-      void (async () => {
-        const revision = entryRevision(from);
-        if (!revision) {
-          toast.error(t("renameFailed", { path: from }));
-          return;
-        }
-        try {
-          await api.move(from, to, revision);
-          toast.success(t("renameDone", { from, to }));
-          await refreshFiles();
-          // Drafts belong to the content: follow the rename so the old path
-          // can't resurrect it.
-          const draft = readDraft(from);
-          if (draft) {
-            clearDraft(from);
-            writeDraft(to, draft.text);
-          }
-          // Batch selection follows the rename (whole subtree for folders),
-          // or a subsequent Delete would target dead paths.
-          setSelected((prev) => {
-            const next = new Set<string>();
-            for (const one of prev) {
-              if (one === from) next.add(to);
-              else if (one.startsWith(`${from}/`)) next.add(`${to}/${one.slice(from.length + 1)}`);
-              else next.add(one);
-            }
-            return next;
-          });
-          const current = editorRef.current;
-          if (current.kind !== "empty" && current.kind !== "loading" && current.path === from) {
-            // Dirty/saving buffers must not be silently reloaded from disk:
-            // same discard guard as opening another file.
-            requestOpen(to);
-          }
-        } catch (error) {
-          fail(error);
-        }
-      })();
+      rename(from, to);
     },
     onTrash: (paths) => {
       const expanded = [...new Set(paths.flatMap((path) => expandEntry(liveFiles, folderSet, path)))];
@@ -338,17 +311,7 @@ export default function Workspace({
       void (async () => {
         const revision = entryRevision(path);
         if (!revision) return;
-        const slash = path.lastIndexOf("/");
-        const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
-        const name = slash >= 0 ? path.slice(slash + 1) : path;
-        const dot = name.lastIndexOf(".");
-        const stem = dot > 0 ? name.slice(0, dot) : name;
-        const ext = dot > 0 ? name.slice(dot) : "";
-        const taken = new Set([...liveFiles, ...trashedFiles].map((entry) => entry.path));
-        let target = `${dir}${stem}-copy${ext}`;
-        for (let i = 1; taken.has(target); i += 1) {
-          target = `${dir}${stem}-copy-${i}${ext}`;
-        }
+        const target = duplicateTarget(path, [...liveFiles, ...trashedFiles]);
         try {
           await api.copy(path, target, revision);
           toast.success(t("duplicateDone", { target }));
@@ -372,24 +335,6 @@ export default function Workspace({
     onMove: (targets) => setDialog({ type: "move", targets }),
   };
 
-  // ---- Batch move (hook) ---------------------------------------------------
-
-  const moveBatch = useMoveBatch({
-    liveFiles,
-    entryRevision,
-    refreshFiles,
-    fail,
-    requestOpen,
-    setBatchRunning,
-    clearSelection: () => setSelected(new Set()),
-    isEditorPath: (path) => {
-      const current = editorRef.current;
-      return current.kind !== "empty" && current.kind !== "loading" && current.path === path;
-    },
-    t,
-  });
-
-  // ---- Trash flow (hook) ---------------------------------------------------
 
   const trashFlow = useTrashFlow({
     trashedFiles,
@@ -409,7 +354,6 @@ export default function Workspace({
     t,
   });
 
-  // ---- New document / move confirm ---------------------------------------
 
   const newFile = async (path: string) => {
     if (!path) return;
@@ -444,7 +388,7 @@ export default function Workspace({
   };
 
   const confirmMove = (destination: string, targets: string[]) => {
-    if (!destination || targets.length === 0) return;
+    if (targets.length === 0) return;
     setDialog(null);
     // "folder/" entries move as folders so children keep their structure.
     const entries = targets.map((raw) => ({
@@ -454,7 +398,6 @@ export default function Workspace({
     moveBatch(entries, destination);
   };
 
-  // ---- Properties / restore revision --------------------------------------
 
   const activeEditorPath =
     editor.kind === "empty" || editor.kind === "loading" ? null : editor.path;
@@ -494,7 +437,6 @@ export default function Workspace({
     })();
   };
 
-  // ---- Global shortcuts ----------------------------------------------------
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -635,7 +577,7 @@ export default function Workspace({
 
   const mainPane =
     mode === "workspace" ? (
-      <div className="h-full min-h-0">
+      <div className="h-full min-h-0" inert={batchRunning}>
         <EditorPane
           state={editor}
           onChange={changeEditor}

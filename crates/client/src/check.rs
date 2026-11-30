@@ -7,7 +7,7 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-use brains_format::markdown::{LinkKind, Markdown, ResolvedLink, SpanKind};
+use brains_format::markdown::{DocumentLink, LinkKind, Markdown, SpanKind};
 use brains_format::{CheckRule, Frontmatter, NoteStatus, split_frontmatter};
 
 use crate::ClientResult;
@@ -40,7 +40,7 @@ struct ScannedNote {
     path: brains_domain::VaultPath,
     fm: Frontmatter,
     claims: Claims,
-    links: Vec<ResolvedLink>,
+    links: Vec<DocumentLink>,
 }
 
 #[derive(Default)]
@@ -89,8 +89,10 @@ pub fn run_check(
         .filter(|entry| entry.state == "live")
         .map(|entry| entry.path.clone())
         .collect();
+    let paths = live.iter().map(String::as_str).collect();
+    let mut anchors = BTreeMap::<String, BTreeSet<String>>::new();
     let mut scanned: Vec<ScannedNote> = Vec::new();
-    for entry in files {
+    for entry in &files {
         if entry.state != "live" {
             continue;
         }
@@ -122,7 +124,10 @@ pub fn run_check(
             .map(brains_format::frontmatter::parse)
             .unwrap_or_default();
         let document = Markdown::parse(body);
-        let links = document.links(&path);
+        let links = document.document_links(&path, &paths, &fm.links);
+        if brains_domain::kind::detect_kind(&entry.path, &bytes) == brains_domain::FileKind::Note {
+            anchors.insert(path.to_string(), document.headings.clone());
+        }
         scanned.push(ScannedNote {
             path,
             fm,
@@ -131,6 +136,35 @@ pub fn run_check(
         });
     }
 
+    let needed: BTreeSet<_> = scanned
+        .iter()
+        .flat_map(|n| &n.links)
+        .filter(|l| {
+            l.kind == LinkKind::Internal && l.fragment.is_some() && !anchors.contains_key(&l.target)
+        })
+        .map(|l| l.target.as_str())
+        .collect();
+    for f in files
+        .iter()
+        .filter(|f| f.state == "live" && needed.contains(f.path.as_str()))
+    {
+        match endpoint.revision_bytes(&f.path, &f.revision) {
+            Ok(bytes) => {
+                if brains_domain::kind::detect_kind(&f.path, &bytes)
+                    == brains_domain::FileKind::Note
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                {
+                    let (_, body) = split_frontmatter(text);
+                    anchors.insert(f.path.clone(), Markdown::parse(body).headings);
+                }
+            }
+            Err(error) => report.findings.push(CheckFinding {
+                rule: CheckRule::Unreadable,
+                path: f.path.clone(),
+                hint: format!("anchor target could not be read: {error}"),
+            }),
+        }
+    }
     // Link existence runs per note; broken internal targets stay links (they
     // may describe knowledge not yet written) but are reported.
     for note in &scanned {
@@ -142,6 +176,20 @@ pub fn run_check(
                             rule: CheckRule::LinkUnresolved,
                             path: note.path.as_str().to_owned(),
                             hint: format!("internal target `{}` does not exist (yet)", link.target),
+                        });
+                    } else if anchors
+                        .get(&link.target)
+                        .and_then(|set| link.anchor_valid(set))
+                        == Some(false)
+                    {
+                        report.findings.push(CheckFinding {
+                            rule: CheckRule::LinkFragmentUnresolved,
+                            path: note.path.to_string(),
+                            hint: format!(
+                                "heading `{}#{}` does not exist",
+                                link.target,
+                                link.fragment.as_deref().unwrap_or_default()
+                            ),
                         });
                     }
                 }

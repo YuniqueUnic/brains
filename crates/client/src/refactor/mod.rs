@@ -2,6 +2,10 @@
 mod apply;
 mod catalog;
 mod evidence;
+mod provenance;
+mod query;
+pub use provenance::{MoveProvenance, follow_history, move_provenance};
+pub use query::{LinkRelation, LinkSelection, links};
 mod step_error;
 use crate::{ClientError, ClientResult, Library, retry::RetryPolicy};
 pub use apply::{ApplyReport, Outcome, Step, StepKind, apply};
@@ -133,4 +137,32 @@ fn remaining_backlinks(
         }
     }
     Ok(planner::remaining_backlinks(&files, moves, &reviewed)?)
+}
+
+pub(crate) fn prepare_file_moves(
+    client: &dyn Library,
+    moves: &[planner::FileMove],
+    update_links: bool,
+    pending: Vec<Snapshot>,
+) -> ClientResult<Plan> {
+    let catalog = Catalog::load(client, !update_links)?;
+    let changed: Vec<_> = moves
+        .iter()
+        .flat_map(|m| [m.source.as_str(), m.target.as_str()])
+        .collect();
+    let sources: Vec<_> = moves.iter().map(|m| m.source.as_str()).collect();
+    let mut files = catalog.notes(client, &changed, &sources)?;
+    if !pending.is_empty() {
+        let replaced: std::collections::BTreeSet<_> =
+            pending.iter().map(|f| f.path.as_str()).collect();
+        files.retain(|f| !replaced.contains(f.path.as_str()));
+        files.extend(pending);
+    }
+    Ok(planner::plan_file_moves(
+        vault_name(client)?,
+        HexId::generate(),
+        moves,
+        &files,
+        update_links,
+    )?)
 }

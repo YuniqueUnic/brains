@@ -93,7 +93,7 @@ export function WorkspaceDialogs({
   const confirmMove = () => {
     if (dialog?.type !== "move") return;
     const destination = moveDestination.trim().replace(/\/+$/, "");
-    if (!destination) return;
+    if (!moveDestination.trim()) return;
     onConfirmMove(destination, dialog.targets);
   };
 
@@ -219,7 +219,7 @@ export function WorkspaceDialogs({
                 <button
                   key={folder}
                   type="button"
-                  onClick={() => setMoveDestination(folder)}
+                  onClick={() => setMoveDestination(folder || "/")}
                   className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-left font-mono text-meta-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 >
                   <FolderInput className="size-3.5 shrink-0 stroke-[1.5]" />

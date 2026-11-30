@@ -12,6 +12,7 @@ import {
   type LinkItem,
   type MutationResult,
   type Precondition,
+  type RevisionDto,
   type SearchPage,
   type SessionInfo,
   type TransferResult,
@@ -22,6 +23,7 @@ interface DemoContent {
   bytes: Uint8Array<ArrayBuffer>;
   sha256: string;
   media_type: string;
+  executable: boolean;
 }
 
 interface DemoRevision {
@@ -30,6 +32,9 @@ interface DemoRevision {
   parent: string | null;
   action: "put" | "trash" | "restore" | "copy";
   created_at: string;
+  operation_id: string;
+  copied_from?: RevisionDto["copied_from"];
+  restores_revision?: string;
   content?: DemoContent;
 }
 
@@ -65,7 +70,7 @@ const store = new Map<string, DemoFile>();
 let revisionCounter = 0;
 
 function nextRevision(): string {
-  return (++revisionCounter).toString(16).padStart(8, "0") + "demo";
+  return (++revisionCounter).toString(16).padStart(32, "0");
 }
 
 function head(file: DemoFile): DemoRevision {
@@ -76,13 +81,14 @@ function textOf(content?: DemoContent): string {
   return content && isTextMedia(content.media_type) ? new TextDecoder().decode(content.bytes) : "";
 }
 
-async function contentOf(body: string | ArrayBuffer, mediaType: string): Promise<DemoContent> {
+async function contentOf(body: string | ArrayBuffer, mediaType: string, executable = false): Promise<DemoContent> {
   const bytes = typeof body === "string" ? new TextEncoder().encode(body) : new Uint8Array(body).slice();
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return {
     bytes,
     sha256: Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join(""),
     media_type: mediaType,
+    executable,
   };
 }
 
@@ -103,19 +109,24 @@ function headEntry(path: string, file: DemoFile): Entry {
 }
 
 /** Call only after async work and preconditions: publishing a revision is synchronous. */
-function commit(path: string, action: DemoRevision["action"], content?: DemoContent): MutationResult {
+function commit(
+  path: string, action: DemoRevision["action"], content?: DemoContent, operationId = nextRevision(),
+  provenance?: Pick<RevisionDto, "copied_from" | "restores_revision">,
+): MutationResult {
   const previous = store.get(path);
   const revision: DemoRevision = {
     revision: nextRevision(),
     generation: previous ? head(previous).generation + 1 : 1,
     parent: previous ? head(previous).revision : null,
     action,
+    operation_id: operationId,
+    ...provenance,
     created_at: new Date().toISOString(),
     content,
   };
   const file = { revisions: [revision, ...(previous?.revisions ?? [])] };
   store.set(path, file);
-  return { ...headEntry(path, file), index_state: "ready", operation_id: nextRevision() };
+  return { ...headEntry(path, file), index_state: "ready", operation_id: operationId };
 }
 
 let ready: Promise<void[]> | undefined;
@@ -150,9 +161,9 @@ function checkRevision(file: DemoFile, expected: string): void {
   }
 }
 
-async function putContent(path: string, body: string | ArrayBuffer, precondition: Precondition, mediaType: string): Promise<MutationResult> {
+async function putContent(path: string, body: string | ArrayBuffer, precondition: Precondition, mediaType: string, operationId?: string, executable = false): Promise<MutationResult> {
   await latency();
-  const content = await contentOf(body, mediaType);
+  const content = await contentOf(body, mediaType, executable);
   // Hashing may yield: inspect the current HEAD only after it completes.
   const existing = store.get(path);
   if (precondition.mode === "create") {
@@ -160,29 +171,39 @@ async function putContent(path: string, body: string | ArrayBuffer, precondition
   } else {
     checkRevision(requireFile(path), precondition.baseRevision);
   }
-  return commit(path, "put", content);
+  return commit(path, "put", content, operationId);
 }
 
-async function transfer(source: string, target: string, expected: string, action: "copy" | "move"): Promise<TransferResult> {
+async function transfer(source: string, target: string, expected: string, action: "copy" | "move", operationId = nextRevision()): Promise<TransferResult> {
   await latency();
   const file = requireLive(source);
   checkRevision(file, expected);
-  const operationId = nextRevision();
   const existing = store.get(target);
   if (existing) {
     throw new ApiError(412, "REVISION_CONFLICT", `${target} 已存在`, head(existing).revision);
   }
-  const copied = commit(target, "copy", head(file).content);
-  const trashed = action === "move" ? commit(source, "trash") : undefined;
+  const copied = commit(target, "copy", head(file).content, operationId, { copied_from: { path: source, revision: expected } });
+  const trashed = action === "move" ? commit(source, "trash", undefined, operationId) : undefined;
   return {
     copied: true, source_trashed: !!trashed, partial: false, operation_id: operationId,
     target_revision: copied.revision, source_revision: trashed?.revision ?? expected,
   };
 }
 
+function revisionDto(path: string, rev: DemoRevision): RevisionDto {
+  const { content, ...meta } = rev;
+  return {
+    ...meta, path, actor: "demo", commit_state: "reachable",
+    content: content && {
+      size: content.bytes.byteLength, sha256: content.sha256,
+      media_type: content.media_type, executable: content.executable,
+    },
+  };
+}
+
 export const demoApi = {
   async getCapabilities() {
-    return { features: { remote_conversion: false, remote_url_import: false, resource_policy: true } };
+    return { vault: "demo", features: { remote_conversion: false, remote_url_import: false, resource_policy: true } };
   },
   async convertDocument(_path: string, _to?: string): Promise<never> {
     throw new ApiError(501, "CAPABILITY_UNSUPPORTED", "Cloud conversion is unavailable in the demo.");
@@ -227,9 +248,10 @@ export const demoApi = {
     source?: "store" | "index"; tags?: string[]; sort?: string;
   }): Promise<FilePage> {
     await latency();
+    const prefix = query.prefix?.replace(/\/+$/, "") ?? "";
     const items = [...store].filter(([path, file]) => {
       if (head(file).action === "trash" && !query.include_deleted) return false;
-      if (!path.startsWith(query.prefix ?? "")) return false;
+      if (prefix && path !== prefix && !path.startsWith(prefix + "/")) return false;
       const tags = parseMarkdownDocument(textOf(head(file).content)).metadata?.tags ?? [];
       return query.tags?.every(tag => tags.includes(tag)) ?? true;
     }).map(([path, file]) => headEntry(path, file));
@@ -258,16 +280,16 @@ export const demoApi = {
     signal?.throwIfAborted();
     return headEntry(path, requireLive(path));
   },
-  async saveText(path: string, body: string, precondition: Precondition, _operationId?: string): Promise<MutationResult> {
-    return putContent(path, body, precondition, "text/markdown; charset=utf-8");
+  async saveText(path: string, body: string, precondition: Precondition, operationId?: string, mediaType = "text/markdown; charset=utf-8", executable = false): Promise<MutationResult> {
+    return putContent(path, body, precondition, mediaType, operationId, executable);
   },
-  async saveBinary(path: string, body: ArrayBuffer, precondition: Precondition, mediaType: string): Promise<MutationResult> {
-    return putContent(path, body, precondition, mediaType);
+  async saveBinary(path: string, body: ArrayBuffer, precondition: Precondition, mediaType: string, operationId?: string): Promise<MutationResult> {
+    return putContent(path, body, precondition, mediaType, operationId);
   },
-  async trash(path: string, baseRevision: string): Promise<MutationResult> {
+  async trash(path: string, baseRevision: string, operationId?: string): Promise<MutationResult> {
     await latency();
     checkRevision(requireLive(path), baseRevision);
-    return commit(path, "trash");
+    return commit(path, "trash", undefined, operationId);
   },
   async purge(path: string, baseRevision: string): Promise<{ path: string; purged: boolean; index_state: string; operation_id: string }> {
     await latency();
@@ -277,22 +299,23 @@ export const demoApi = {
     store.delete(path);
     return { path, purged: true, index_state: "ready", operation_id: nextRevision() };
   },
-  async history(path: string, _cursor?: string | null, signal?: AbortSignal): Promise<HistoryPage> {
+  async history(path: string, cursor?: string | null, signal?: AbortSignal, limit = 20): Promise<HistoryPage> {
     await latency();
     signal?.throwIfAborted();
     const file = requireFile(path);
+    const start = cursor ? file.revisions.findIndex(rev => rev.revision === cursor) : 0;
+    if (start < 0) throw new ApiError(400, "INVALID_CURSOR", "Unknown revision cursor");
     return {
-      items: file.revisions.map((rev) => ({
-        revision: rev.revision, path, generation: rev.generation, parent: rev.parent,
-        action: rev.action, actor: "demo", created_at: rev.created_at,
-        content: rev.content ? {
-          size: rev.content.bytes.byteLength, sha256: rev.content.sha256,
-          media_type: rev.content.media_type, executable: false,
-        } : undefined,
-        commit_state: "reachable" as const,
-      })),
-      anchor_revision: head(file).revision, next_cursor: null,
+      items: file.revisions.slice(start, start + limit).map(rev => revisionDto(path, rev)),
+      anchor_revision: head(file).revision, next_cursor: file.revisions[start + limit]?.revision ?? null,
     };
+  },
+  async readRevisionMeta(path: string, revision: string, signal?: AbortSignal): Promise<RevisionDto> {
+    await latency();
+    signal?.throwIfAborted();
+    const found = requireFile(path).revisions.find(rev => rev.revision === revision);
+    if (!found) throw new ApiError(404, "NOT_FOUND", "Unknown revision");
+    return revisionDto(path, found);
   },
   async readRevisionText(path: string, revision: string): Promise<string> {
     return new TextDecoder().decode(await this.readRevisionRaw(path, revision));
@@ -304,13 +327,13 @@ export const demoApi = {
     if (!found.content) throw new ApiError(410, "GONE", "该版本没有内容");
     return found.content.bytes.slice();
   },
-  async restore(path: string, revision: string, baseRevision: string): Promise<MutationResult> {
+  async restore(path: string, revision: string, baseRevision: string, operationId?: string): Promise<MutationResult> {
     await latency();
     const file = requireFile(path);
     checkRevision(file, baseRevision);
     const source = file.revisions.find(rev => rev.revision === revision);
     if (!source?.content) throw new ApiError(400, "INVALID_ARGUMENT", "该版本没有内容");
-    return commit(path, "restore", source.content);
+    return commit(path, "restore", source.content, operationId, { restores_revision: revision });
   },
   async search(query: { q: string; tags?: string[]; mode: "literal" | "fts" | "hybrid"; prefix?: string; cursor?: string | null; status?: string; type?: string; trust?: string; stale?: boolean }): Promise<SearchPage> {
     await latency();
@@ -360,7 +383,7 @@ export const demoApi = {
   async copy(source: string, target: string, expectedSourceRevision: string): Promise<TransferResult> {
     return transfer(source, target, expectedSourceRevision, "copy");
   },
-  async move(source: string, target: string, expectedSourceRevision: string): Promise<TransferResult> {
-    return transfer(source, target, expectedSourceRevision, "move");
+  async move(source: string, target: string, expectedSourceRevision: string, operationId?: string): Promise<TransferResult> {
+    return transfer(source, target, expectedSourceRevision, "move", operationId);
   },
 };

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PLAN_VERSION: u32 = 1;
+pub use moves::check_move_spellings;
 pub use references::{Backlinks, ReviewedLinks, referrers, remaining_backlinks};
 pub use resume::{NextStep, Receipt};
 pub use rewrite::{Edit, Rewrite, RewriteBase, Warning, WarningKind};
@@ -125,10 +126,7 @@ pub enum Plan {
 
 pub(crate) type Inventory<'a> = BTreeMap<&'a str, &'a Snapshot>;
 
-pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
-    if request.vault.trim().is_empty() {
-        return Err(invalid("a vault name is required"));
-    }
+fn inventory(files: &[Snapshot]) -> DomainResult<Inventory<'_>> {
     let mut files_by_path = BTreeMap::new();
     for file in files {
         VaultPath::new(&file.path)?;
@@ -136,6 +134,14 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
             return Err(invalid(format!("duplicate snapshot for {}", file.path)));
         }
     }
+    Ok(files_by_path)
+}
+
+pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
+    if request.vault.trim().is_empty() {
+        return Err(invalid("a vault name is required"));
+    }
+    let files_by_path = inventory(files)?;
     let review = |rewrites, warnings| Review {
         version: PLAN_VERSION,
         vault: request.vault.clone(),
@@ -151,6 +157,7 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
             update_links,
         } => {
             let expansion = moves::expand(&files_by_path, sources, destination, *placement)?;
+            check_move_spellings(files_by_path.keys().copied(), &expansion.moves)?;
             let (rewrites, warnings) = rewrite::inspect(
                 &files_by_path,
                 &expansion.moves,
@@ -198,6 +205,49 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
     Ok(result)
 }
 
+/// Plan a set of individually named, revision-pinned working-copy renames together.
+pub fn plan_file_moves(
+    vault: String,
+    operation_id: HexId,
+    moves: &[FileMove],
+    files: &[Snapshot],
+    update_links: bool,
+) -> DomainResult<Plan> {
+    let inventory = inventory(files)?;
+    let mut patterns = Vec::new();
+    for step in moves {
+        let single = moves::expand(
+            &inventory,
+            std::slice::from_ref(&step.source),
+            &step.target,
+            Placement::Exact,
+        )?;
+        if single.moves.as_slice() != std::slice::from_ref(step) {
+            return Err(invalid(format!(
+                "source no longer matches the checkout revision: {}",
+                step.source
+            )));
+        }
+        patterns.extend(single.patterns);
+    }
+    check_move_spellings(inventory.keys().copied(), moves)?;
+    let (rewrites, warnings) = rewrite::inspect(&inventory, moves, None, patterns, update_links)?;
+    let plan = Plan::Move {
+        update_links,
+        review: Review {
+            version: PLAN_VERSION,
+            vault: vault.clone(),
+            operation_id,
+            rewrites,
+            warnings,
+        },
+        placement: ResolvedPlacement::Exact,
+        moves: moves.to_vec(),
+    };
+    plan.validate(&vault)?;
+    Ok(plan)
+}
+
 impl Plan {
     pub fn review(&self) -> &Review {
         match self {
@@ -243,6 +293,7 @@ impl Plan {
                         return Err(invalid("duplicate move source or target"));
                     }
                 }
+                check_move_spellings(sources.iter().copied(), moves)?;
                 let paths: BTreeSet<_> = sources.union(&targets).copied().collect();
                 if paths.len() != sources.len() + targets.len() {
                     return Err(invalid("move target collides with a selected source"));

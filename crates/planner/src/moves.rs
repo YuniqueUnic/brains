@@ -147,7 +147,6 @@ pub(super) fn expand(
         }
     }
     moves.sort_by(|a, b| a.source.cmp(&b.source));
-    check_portability(files, &moves)?;
     Ok(Expansion {
         moves,
         patterns,
@@ -159,32 +158,36 @@ pub(super) fn expand(
     })
 }
 
-/// All vault paths are already NFC. Detect case-folded aliases, including implicit parent directories.
-fn check_portability(files: &Inventory<'_>, moves: &[FileMove]) -> DomainResult<()> {
-    use std::collections::{BTreeMap, BTreeSet};
+/// Tombstones keep the original spelling. A portable plan cannot reuse a
+/// differently cased file or implicit directory, even when its source moves.
+pub fn check_move_spellings<'a>(
+    stored_paths: impl IntoIterator<Item = &'a str>,
+    moves: &[FileMove],
+) -> DomainResult<()> {
+    use std::collections::BTreeMap;
     use unicase::UniCase;
-    let sources: BTreeSet<_> = moves.iter().map(|m| m.source.as_str()).collect();
-    let mut observed = BTreeMap::<UniCase<&str>, &str>::new();
-    let mut record = |path, check| -> DomainResult<()> {
-        let mut parent = Some(path);
-        while let Some(part) = parent {
-            let first = observed.entry(UniCase::new(part)).or_insert(part);
-            if check && *first != part {
-                return Err(invalid(format!(
-                    "case-insensitive path collision: {part} and {first}"
-                )));
-            }
-            parent = part.rsplit_once('/').map(|(p, _)| p);
-        }
-        Ok(())
+    fn components(path: &str) -> impl Iterator<Item = &str> {
+        std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(parent, _)| parent))
+    }
+    let collision = |a: &str, b: &str| {
+        invalid(format!(
+            "case-insensitive path collision: {a} and {b}. Case-only renames are not supported yet because the old path keeps its history."
+        ))
     };
-    for (path, f) in files {
-        if f.content != Content::Trashed && !sources.contains(*path) {
-            record(*path, false)?;
+    let mut targets = BTreeMap::new();
+    for part in moves.iter().flat_map(|m| components(&m.target)) {
+        if let Some(other) = targets.insert(UniCase::new(part), part)
+            && other != part
+        {
+            return Err(collision(part, other));
         }
     }
-    for m in moves {
-        record(&m.target, true)?;
+    for stored in stored_paths.into_iter().flat_map(components) {
+        if let Some(&planned) = targets.get(&UniCase::new(stored))
+            && planned != stored
+        {
+            return Err(collision(planned, stored));
+        }
     }
     Ok(())
 }

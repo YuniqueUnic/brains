@@ -1,6 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export class HeadingAnchors {
+    free(): void;
+    [Symbol.dispose](): void;
+    add(text: string): string;
+    constructor();
+}
+
 /**
  * A file-list snapshot shared by every link rendered in a Markdown surface.
  */
@@ -13,23 +20,35 @@ export class VaultReferences {
 
 export function apply_rewrite(rewrite: string, text: string): string;
 
+export function check_move_spellings(paths: string, moves: string): void;
+
 export function next_move(operation: string, step: string, source: string, target: string): string;
 
 export function next_rewrite(operation: string, rewrite: string, moved: string, target: string): string;
 
 export function plan_refactor(request: string, snapshots: string): string;
 
+export function rewrite_dependencies(plan: string, rewrite: string, source: string): string;
+
+export function verify_move_links(files: string, moves: string, documents: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_headinganchors_free: (a: number, b: number) => void;
     readonly __wbg_vaultreferences_free: (a: number, b: number) => void;
     readonly apply_rewrite: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly check_move_spellings: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly headinganchors_add: (a: number, b: number, c: number, d: number) => void;
+    readonly headinganchors_new: () => number;
     readonly next_move: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly next_rewrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly plan_refactor: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly rewrite_dependencies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly vaultreferences_new: (a: number, b: number, c: number) => void;
     readonly vaultreferences_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly verify_move_links: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;

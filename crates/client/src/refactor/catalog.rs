@@ -28,8 +28,19 @@ pub(super) fn require_full_read(grants: &[Scope]) -> ClientResult<()> {
     })
 }
 
+pub(super) fn read_prefixes(grants: Vec<Scope>) -> Vec<Option<String>> {
+    if grants.iter().any(|s| s.prefix.is_none()) {
+        vec![None]
+    } else {
+        let mut allowed: BTreeSet<_> = grants.into_iter().filter_map(|s| s.prefix).collect();
+        let all = allowed.clone();
+        allowed.retain(|p| !all.iter().any(|a| a != p && prefix_has(a, p)));
+        allowed.into_iter().map(Some).collect()
+    }
+}
+
 pub(super) struct Catalog {
-    entries: Vec<Entry>,
+    pub(super) entries: Vec<Entry>,
     prefixes: Vec<Option<String>>,
 }
 impl Catalog {
@@ -38,20 +49,21 @@ impl Catalog {
         if !visible_only {
             require_full_read(&grants)?;
         }
-        let prefixes = if grants.iter().any(|s| s.prefix.is_none()) {
-            vec![None]
-        } else {
-            let mut allowed: BTreeSet<_> = grants.into_iter().filter_map(|s| s.prefix).collect();
-            let all = allowed.clone();
-            allowed.retain(|p| !all.iter().any(|a| a != p && prefix_has(a, p)));
-            allowed.into_iter().map(Some).collect()
-        };
+        let prefixes = read_prefixes(grants);
         let endpoint = RetryingEndpoint::new(client, RetryPolicy::default());
         let mut entries = Vec::new();
         for prefix in &prefixes {
             entries.extend(endpoint.files_under(prefix.as_deref())?);
         }
         Ok(Self { entries, prefixes })
+    }
+
+    pub(super) fn can_read(&self, path: &str, subtree: bool) -> bool {
+        self.prefixes.iter().any(|scope| {
+            scope
+                .as_deref()
+                .is_none_or(|p| prefix_has(p, path) || (subtree && prefix_has(path, p)))
+        })
     }
 
     pub(super) fn skeleton(&self) -> ClientResult<Vec<Snapshot>> {

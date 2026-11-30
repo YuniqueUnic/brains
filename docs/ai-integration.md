@@ -128,6 +128,16 @@ bsx rm --plan redirect.json
 
 `bsx rm old.md --dry-run --json` lists live backlinks and the current revision. Plain deletion, `--force`, and direct redirects require an explicit `--if-revision REV` for each mutation. A saved redirect already contains that revision. Plain deletion refuses while backlinks remain. A redirect checks that the replacement is live, writes the reviewed backlinks, then checks for new references before conditionally trashing the source. The Web reader, deletion checks and planner share the same rules for exact paths, root fallbacks and unique short names. A supported YAML metadata link remains a report-only edit and blocks deletion until you repair it. Percent-encoded destinations that need changing also appear in the report. `--force` deliberately leaves incoming links dangling. Concurrent writes to other paths can still create a new reference after the final scan.
 
+Case-only file and directory renames are unsupported while the old spelling retains its history. For example, moving `Team/a.md` to `team/a.md` would alias the old history on a case-insensitive disk. The planner checks target names and parent directories against stored paths, including trashed ones. [Storage support for case-only renames](https://github.com/YuniqueUnic/brains/issues/127)
+
+Use `bsx links --backlinks --prefix projects/` to list the notes that refer into a subtree. With `--json`, each source/target relationship appears once and lists its fragments. A fragment with `valid: false` points to a missing heading in a readable Markdown target. `bsx check --prefix notes/` also checks links leaving that prefix and reports `link-fragment-unresolved` for a missing heading.
+
+The Web reader and CLI use the same GitHub-style heading IDs. For ATX and Setext headings, take the visible inline text, trim it, lowercase it, keep Unicode letters, numbers, combining marks, hyphens and underscores, and replace each ordinary space with a hyphen. Repeated IDs take the first unused suffix starting with `-1`. For example, two headings named `API Guide` produce `#api-guide` and `#api-guide-1`. Fragments may be percent-encoded. [GitHub section-link convention](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#section-links)
+
+`bsx history new.md --follow` and the Web properties panel show earlier revisions from the exact source revision recorded in each copy. Later edits to that source stay in its own history. `bsx stat new.md` reports the immediate move origin; `bsx stat old.md` and an attempted `bsx cat old.md` identify the destination of a moved tombstone. A matching copy and source trash must share an operation ID and source revision. Ordinary copies keep their ancestry and get no move label. The CLI searches visible reachable histories in pages. A search for move provenance stops after 256 inventory or history pages and reports an inconclusive result at that limit. The optional `--follow` history stream can return the visible portion and an access error when a credential cannot read the copied source. [Server-side provenance projection](https://github.com/YuniqueUnic/brains/issues/126)
+
+The Web inline rename, move dialog and drag-and-drop use the same planner as the CLI. The completion message gives the number of links updated and offers **Undo**. Undo checks all affected revisions, restores the original files and referring notes, and retires the move targets. A later edit or newly added backlink can prevent undo. Retry in the same workspace session reuses the reviewed operation.
+
 ## Tracked working copy (recommended for editors and agent work dirs)
 
 `bsx checkout <dir> [--prefix p]` writes the current files plus a
@@ -145,6 +155,8 @@ content hash (no credentials). Then:
   updates, tombstone for deletions. A rejected precondition is a conflict,
   never retried with a fresh revision; re-running resumes because
   already-written paths no longer differ from the manifest.
+
+When a file moves on disk, `status` pairs a single disappearance and a single addition with identical content. Ambiguous identical files remain ordinary adds and deletions. `bsx push DIR --dry-run --json` lists the proposed moves and rewritten notes. `bsx push DIR` publishes the moves with their history, rewrites inbound and outbound links, and updates the checkout. Use `--no-update-links` when retaining the existing link text is intentional. Local edits and newly added referrers publish with their own revision preconditions before the move reviews their committed contents. After a partial move, keep `.brain/refactor-plan.json`. Completed paths are recorded in the checkout manifest. Pull an independently edited referrer, repair the remaining link in the working copy, and push again. The `reconciled` result identifies external repairs accepted by a fresh backlink scan.
 
 This composes existing APIs only — there is no server-side sync endpoint.
 

@@ -1,3 +1,4 @@
+import { HeadingAnchors } from "../../../../../sdk/planner/index";
 import DOMPurify from "dompurify";
 import { createMarkdownParser } from "../../lib/markdown-parser";
 import { resolveReference } from "./references";
@@ -10,20 +11,17 @@ export function markdownToSafeHtml(
   const renderer = createMarkdownParser();
   const paths = new Map<string, string>();
   const images = new Map<string, string>();
-  const headings = new Map<string, number>();
+  const headings = new HeadingAnchors();
   renderer.use({
     renderer: {
       heading(token) {
-        const base = token.text
-          .toLowerCase()
-          .replace(/<[^>]*>/g, "")
-          .replace(/[^\p{L}\p{N} _-]/gu, "")
-          .trim()
-          .replace(/\s+/g, "-");
-        const count = headings.get(base) ?? 0;
-        headings.set(base, count + 1);
-        const id = count ? `${base}-${count}` : base;
-        return `<h${token.depth} id="${id}">${this.parser.parseInline(token.tokens)}</h${token.depth}>`;
+        const content = this.parser.parseInline(token.tokens);
+        const plain = DOMPurify.sanitize(content, { RETURN_DOM_FRAGMENT: true });
+        for (const image of plain.querySelectorAll("img")) {
+          image.replaceWith(document.createTextNode(image.alt));
+        }
+        const id = headings.add(plain.textContent ?? "");
+        return `<h${token.depth} id="${id}">${content}</h${token.depth}>`;
       },
     },
   });
@@ -45,6 +43,7 @@ export function markdownToSafeHtml(
   const html = DOMPurify.sanitize(
     renderer.parse(text, { async: false }) as string,
   );
+  headings.free();
   const template = document.createElement("template");
   template.innerHTML = html;
   for (const anchor of template.content.querySelectorAll("a")) {
