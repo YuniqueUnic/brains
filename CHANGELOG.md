@@ -27,6 +27,14 @@
 
 * `bsx cp`/`mv`/`patch`/`diff` help text no longer leaks internal planning annotations like `(P1)`.
 
+## [0.9.2](https://github.com/YuniqueUnic/brains/compare/v0.9.1...v0.9.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **seed:** write mode-specific starter guides, check Markdown code-aware and refresh only unedited templates ([#120](https://github.com/YuniqueUnic/brains/issues/120)) ([fded122](https://github.com/YuniqueUnic/brains/commit/fded1223a0878e607c2f769025bfc8a9d54ab46d))
+* **sync:** recover interrupted writes and roll Cloudflare billing periods ([#121](https://github.com/YuniqueUnic/brains/issues/121)) ([50e008d](https://github.com/YuniqueUnic/brains/commit/50e008df2ac12bbd2dbb9551412707edb2c2752f))
+
 ## [0.9.1](https://github.com/YuniqueUnic/brains/compare/v0.9.0...v0.9.1) (2026-11-01)
 
 
