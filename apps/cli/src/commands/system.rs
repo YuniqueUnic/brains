@@ -202,16 +202,27 @@ pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> Cl
     println!("reindexed {processed} files, {failed} failures");
     let mut target_ready = true;
     if configured_native && let Some(s) = client.capabilities()?.semantic {
-        let states = client.semantic_states()?;
-        let pending = states.get("target_pending").copied();
-        let phase = ["active", "building", "validating", "failed"]
-            .into_iter()
-            .find(|p| states.contains_key(&format!("target_{p}")))
-            .unwrap_or("unknown");
-        target_ready = phase == "active" && pending == Some(0) && s.unavailable_reason.is_none();
-        match pending {
-            Some(count) => println!("semantic target {phase}, {count} revisions pending"),
-            None => println!("semantic target {phase}"),
+        if let Some(projection) = &s.projection {
+            let target = &projection.target;
+            target_ready = target.phase == brains_domain::semantic_status::GenerationPhase::Active
+                && target.pending == 0
+                && s.unavailable_reason.is_none();
+            println!(
+                "semantic target {}, {} revisions pending, {} skipped",
+                target.phase.as_str(),
+                target.pending,
+                target.skipped
+            );
+            if let Some(reason) = target
+                .rejection
+                .as_deref()
+                .or_else(|| target.waiting.as_ref().map(|w| w.message.as_str()))
+            {
+                println!("semantic target detail: {reason}");
+            }
+        } else {
+            target_ready = false;
+            println!("semantic target unavailable");
         }
         match s.unavailable_reason {
             Some(reason) => println!(

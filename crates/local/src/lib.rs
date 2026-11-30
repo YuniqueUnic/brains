@@ -17,43 +17,62 @@ pub fn owner() -> Principal {
         scopes: vec![Scope::parse("admin:/").expect("constant scope")],
     }
 }
-pub fn open(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    open_configured(FsStore::open(base, vault)?)
+#[derive(Clone, Copy)]
+pub struct LocalOptions {
+    pub semantic: bool,
+    pub seed_server_templates: bool,
 }
-pub fn create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    open_configured(FsStore::create(base, vault)?)
-}
-pub fn open_or_create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    let mut local = open_or_create_unmounted(base, vault)?;
-    mount_semantic(&mut local);
-    Ok(local)
+impl Default for LocalOptions {
+    fn default() -> Self {
+        Self {
+            semantic: true,
+            seed_server_templates: false,
+        }
+    }
 }
 
-/// Servers apply boot-time capability restrictions and seed before mounting an external provider.
-pub fn open_or_create_unmounted(base: &Path, vault: &str) -> DomainResult<LocalVault> {
+pub fn open(base: &Path, vault: &str) -> DomainResult<LocalVault> {
+    configured(FsStore::open(base, vault)?, LocalOptions::default())
+}
+pub fn create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
+    configured(FsStore::create(base, vault)?, LocalOptions::default())
+}
+pub fn open_or_create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
+    open_or_create_with_options(base, vault, LocalOptions::default())
+}
+pub fn open_or_create_with_options(
+    base: &Path,
+    vault: &str,
+    options: LocalOptions,
+) -> DomainResult<LocalVault> {
     brains_adapter_fs::validate_vault_name(vault)?;
-    if base
+    let exists = base
         .join("vaults")
         .join(vault)
         .join("format.json")
         .try_exists()
-        .map_err(storage)?
-    {
-        assemble(FsStore::open(base, vault)?)
+        .map_err(storage)?;
+    let fs = if exists {
+        FsStore::open(base, vault)?
     } else {
-        assemble(FsStore::create(base, vault)?)
-    }
+        FsStore::create(base, vault)?
+    };
+    configured(fs, options)
 }
-fn open_configured(store: FsStore) -> DomainResult<LocalVault> {
-    let mut local = assemble(store)?;
-    mount_semantic(&mut local);
-    Ok(local)
-}
-
-pub fn mount_semantic(local: &mut LocalVault) {
-    if local.semantic.is_none() {
-        local.semantic = semantic::mount(local.heads.store());
+fn configured(store: FsStore, options: LocalOptions) -> DomainResult<LocalVault> {
+    let mut vault = assemble(store)?;
+    if options.seed_server_templates {
+        // First-open seed writes must complete before an external provider can observe them.
+        match futures::executor::block_on(brains_application::seed::seed_if_empty(&vault)) {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "seeded server template notes"),
+            Err(error) => tracing::warn!(%error, "server template seeding failed"),
+        }
     }
+    if options.semantic {
+        vault.semantic = semantic::mount(vault.heads.store());
+    }
+    Ok(vault)
 }
 
 fn storage(e: std::io::Error) -> DomainError {

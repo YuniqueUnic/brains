@@ -55,35 +55,21 @@ pub type SharedState = Arc<LocalState>;
 /// Returns the state, the root plaintext token and whether this boot
 /// created/replaced it.
 pub fn build_state(config: &ServerConfig) -> Result<(SharedState, String, bool), String> {
-    let (mut state, token, new) = unmounted_state(config)?;
-    mount_configured_semantic(&mut state);
-    Ok((state, token, new))
+    configured_state(config, false)
 }
 
-fn mount_configured_semantic(state: &mut SharedState) {
-    let state = Arc::get_mut(state).expect("server state is private before serving");
-    if state.capabilities.semantic.is_some() {
-        brains_local::mount_semantic(&mut state.vault);
-    }
-}
-
-fn unmounted_state(config: &ServerConfig) -> Result<(SharedState, String, bool), String> {
+fn configured_state(
+    config: &ServerConfig,
+    seed_server_templates: bool,
+) -> Result<(SharedState, String, bool), String> {
     let limits = Limits::default();
-    let vault = brains_local::open_or_create_unmounted(&config.data_dir, &config.vault)
-        .map_err(|e| format!("store init failed: {e}"))?;
-    let security =
-        SecurityStore::open(&config.data_dir).map_err(|e| format!("security init failed: {e}"))?;
-    let (plaintext, token_new) = security
-        .ensure_root_token(config.token.as_deref())
-        .map_err(|e| format!("token bootstrap failed: {e}"))?;
-
     let capabilities = {
         let capabilities = brains_domain::Capabilities::local(
             brains_build_info::VERSION,
             &config.vault,
             limits.max_text_bytes,
             limits.max_attachment_bytes,
-            brains_ports::IndexStore::full_text_search(&vault.index),
+            TursoIndex::FULL_TEXT_SEARCH,
         );
         // The embedded converter ships in the default build (issue #19); a
         // --no-default-features build reports conversion as absent.
@@ -103,6 +89,18 @@ fn unmounted_state(config: &ServerConfig) -> Result<(SharedState, String, bool),
                 "unknown capability `{name}` for --disable; supported: document_conversion, semantic (alias semantic_search)"
             )
         })?;
+    let options = brains_local::LocalOptions {
+        semantic: capabilities.semantic.is_some(),
+        seed_server_templates,
+    };
+    let vault = brains_local::open_or_create_with_options(&config.data_dir, &config.vault, options)
+        .map_err(|e| format!("store init failed: {e}"))?;
+    let security =
+        SecurityStore::open(&config.data_dir).map_err(|e| format!("security init failed: {e}"))?;
+    let (plaintext, token_new) = security
+        .ensure_root_token(config.token.as_deref())
+        .map_err(|e| format!("token bootstrap failed: {e}"))?;
+
     let state: SharedState = Arc::new(AppState {
         session_cookie_policy: if config
             .bind
@@ -138,19 +136,7 @@ where
         .await
         .map_err(|e| format!("cannot bind {addr}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
-    let (mut state, plaintext, token_new) = unmounted_state(&config)?;
-    // First boot on a completely empty vault: lay down the template notes so
-    // humans and AI agents start from guide content, not a blank screen.
-    if config.seed_templates {
-        match brains_application::seed::seed_if_empty(&state.vault).await {
-            Ok(0) => {}
-            Ok(count) => {
-                eprintln!("brains-server: seeded {count} template notes into the empty vault.")
-            }
-            Err(e) => eprintln!("brains-server: template seeding failed (continuing): {e}"),
-        }
-    }
-    mount_configured_semantic(&mut state);
+    let (state, plaintext, token_new) = configured_state(&config, config.seed_templates)?;
     // build_router owns the body limit (from limits) and the JSON fallbacks;
     // here we only attach the outer JSON 404 for the no-SPA profile.
     let router = routes::build_router(state);

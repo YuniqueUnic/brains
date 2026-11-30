@@ -42,10 +42,6 @@ pub trait Library: crate::archive::ArchiveEndpoint {
             retry_after: None,
         })
     }
-    /// Read generation state through the existing zero-work maintenance operation.
-    fn semantic_states(&self) -> ClientResult<std::collections::BTreeMap<String, u64>> {
-        Err(brains_domain::DomainError::CapabilityUnsupported("semantic_search").into())
-    }
     fn capabilities(&self) -> ClientResult<Capabilities>;
     /// Choose a maintenance batch size within the server's advertised limit.
     fn reindex_page_size(&self, requested: usize) -> ClientResult<usize> {

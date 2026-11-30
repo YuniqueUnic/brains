@@ -80,12 +80,6 @@ fn limit(value: usize, max: usize) -> ClientResult<()> {
     Ok(())
 }
 impl Library for LocalClient {
-    fn semantic_states(&self) -> ClientResult<std::collections::BTreeMap<String, u64>> {
-        match &self.vault.semantic {
-            Some(provider) => Ok(block_on(provider.states())?),
-            None => Ok(Default::default()),
-        }
-    }
     fn capabilities(&self) -> ClientResult<Capabilities> {
         // Mutated only by the optional convert integration below.
         #[cfg_attr(not(feature = "convert"), allow(unused_mut))]

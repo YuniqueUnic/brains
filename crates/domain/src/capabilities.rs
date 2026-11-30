@@ -65,6 +65,8 @@ pub struct DocumentConversion {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SemanticCapability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<crate::semantic_status::ProjectionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimension_control: Option<crate::retrieval::DimensionControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_modalities: Option<Vec<String>>,
@@ -219,6 +221,7 @@ impl Capabilities {
     /// The explicit-off semantic report: no model, no projection.
     pub fn semantic_unavailable(reason: &str) -> SemanticCapability {
         SemanticCapability {
+            projection: None,
             dimension_control: None,
             model_modalities: None,
             accepted_inputs: None,

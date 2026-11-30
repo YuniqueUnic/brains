@@ -32,6 +32,12 @@ pub struct TursoIndex {
     database: turso::Database,
 }
 impl TursoIndex {
+    pub const FULL_TEXT_SEARCH: FullTextSearch = if cfg!(feature = "fts") {
+        FullTextSearch::Tantivy
+    } else {
+        FullTextSearch::Disabled
+    };
+
     pub fn open(path: &std::path::Path) -> DomainResult<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -141,11 +147,7 @@ async fn query<T>(
 }
 impl IndexStore for TursoIndex {
     fn full_text_search(&self) -> FullTextSearch {
-        if cfg!(feature = "fts") {
-            FullTextSearch::Tantivy
-        } else {
-            FullTextSearch::Disabled
-        }
+        Self::FULL_TEXT_SEARCH
     }
     async fn remove_path(&self, path: &str) -> DomainResult<()> {
         self.conn

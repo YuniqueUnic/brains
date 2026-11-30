@@ -255,8 +255,68 @@ pub mod brains {
         pub unchanged: bool,
     }
     impl UrlImportResult {}
+    #[derive(
+        Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Copy, Eq, Default,
+    )]
+    pub enum GenerationPhase {
+        #[serde(rename = "building")]
+        #[default]
+        Building,
+        #[serde(rename = "validating")]
+        Validating,
+        #[serde(rename = "active")]
+        Active,
+        #[serde(rename = "rejected")]
+        Rejected,
+    }
+    #[derive(
+        Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Copy, Eq, Default,
+    )]
+    pub enum WaitReason {
+        #[serde(rename = "quota")]
+        #[default]
+        Quota,
+        #[serde(rename = "credentials")]
+        Credentials,
+        #[serde(rename = "unavailable")]
+        Unavailable,
+    }
+    #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
+    pub struct BuildWait {
+        pub reason: WaitReason,
+        pub message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub retry_after: Option<i64>,
+    }
+    impl BuildWait {}
+    #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
+    pub struct GenerationStatus {
+        pub model_id: String,
+        pub phase: GenerationPhase,
+        pub ready: u64,
+        pub pending: u64,
+        pub skipped: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub waiting: Option<BuildWait>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rejection: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub health_error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub echoed_model: Option<String>,
+    }
+    impl GenerationStatus {}
+    #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
+    pub struct ProjectionStatus {
+        pub target: GenerationStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub previous: Option<GenerationStatus>,
+    }
+    impl ProjectionStatus {}
     #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
     pub struct SemanticCapability {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub projection: Option<ProjectionStatus>,
         pub model_id: String,
         pub dimensions: u64,
         pub vector_index_version: i64,
@@ -570,7 +630,19 @@ pub mod brains {
     }
     impl SemanticReconcileRequest {}
     #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
+    pub struct SkippedRevision {
+        pub model_id: String,
+        pub path: String,
+        pub revision: String,
+        pub reason: String,
+    }
+    impl SkippedRevision {}
+    #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
     pub struct SemanticReconcileResult {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub skipped_revisions: Option<Vec<SkippedRevision>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub projection: Option<ProjectionStatus>,
         pub processed: i64,
         pub states: ::std::collections::BTreeMap<String, u64>,
     }
@@ -6038,6 +6110,33 @@ pub mod brains {
             }
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_BuildWait {
+            pub reason: __xidl_in_Files::brains_WaitReason,
+            pub message: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub retry_after: Option<i64>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::BuildWait> for brains_BuildWait {
+            fn from(value: super::BuildWait) -> Self {
+                Self {
+                    reason: value.reason.into(),
+                    message: value.message,
+                    retry_after: value.retry_after,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_BuildWait> for super::BuildWait {
+            fn from(value: brains_BuildWait) -> Self {
+                Self {
+                    reason: value.reason.into(),
+                    message: value.message,
+                    retry_after: value.retry_after,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_Capabilities {
             pub build_version: String,
             pub api_version: String,
@@ -6466,6 +6565,87 @@ pub mod brains {
             }
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub enum brains_GenerationPhase {
+            #[serde(rename = "building")]
+            Building,
+            #[serde(rename = "validating")]
+            Validating,
+            #[serde(rename = "active")]
+            Active,
+            #[serde(rename = "rejected")]
+            Rejected,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::GenerationPhase> for brains_GenerationPhase {
+            fn from(value: super::GenerationPhase) -> Self {
+                match value {
+                    super::GenerationPhase::Building => Self::Building,
+                    super::GenerationPhase::Validating => Self::Validating,
+                    super::GenerationPhase::Active => Self::Active,
+                    super::GenerationPhase::Rejected => Self::Rejected,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_GenerationPhase> for super::GenerationPhase {
+            fn from(value: brains_GenerationPhase) -> Self {
+                match value {
+                    brains_GenerationPhase::Building => Self::Building,
+                    brains_GenerationPhase::Validating => Self::Validating,
+                    brains_GenerationPhase::Active => Self::Active,
+                    brains_GenerationPhase::Rejected => Self::Rejected,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_GenerationStatus {
+            pub model_id: String,
+            pub phase: __xidl_in_Files::brains_GenerationPhase,
+            pub ready: u64,
+            pub pending: u64,
+            pub skipped: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub waiting: Option<__xidl_in_Files::brains_BuildWait>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub rejection: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub health_error: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub echoed_model: Option<String>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::GenerationStatus> for brains_GenerationStatus {
+            fn from(value: super::GenerationStatus) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    phase: value.phase.into(),
+                    ready: value.ready,
+                    pending: value.pending,
+                    skipped: value.skipped,
+                    waiting: value.waiting.map(|value| value.into()),
+                    rejection: value.rejection,
+                    health_error: value.health_error,
+                    echoed_model: value.echoed_model,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_GenerationStatus> for super::GenerationStatus {
+            fn from(value: brains_GenerationStatus) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    phase: value.phase.into(),
+                    ready: value.ready,
+                    pending: value.pending,
+                    skipped: value.skipped,
+                    waiting: value.waiting.map(|value| value.into()),
+                    rejection: value.rejection,
+                    health_error: value.health_error,
+                    echoed_model: value.echoed_model,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_HistoryPage {
             pub items: Vec<__xidl_in_Files::brains_Revision>,
             pub anchor_revision: String,
@@ -6815,6 +6995,30 @@ pub mod brains {
                     diff: value.diff,
                     base_revision: value.base_revision,
                     committed: value.committed.map(|value| value.into()),
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_ProjectionStatus {
+            pub target: __xidl_in_Files::brains_GenerationStatus,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub previous: Option<__xidl_in_Files::brains_GenerationStatus>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::ProjectionStatus> for brains_ProjectionStatus {
+            fn from(value: super::ProjectionStatus) -> Self {
+                Self {
+                    target: value.target.into(),
+                    previous: value.previous.map(|value| value.into()),
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_ProjectionStatus> for super::ProjectionStatus {
+            fn from(value: brains_ProjectionStatus) -> Self {
+                Self {
+                    target: value.target.into(),
+                    previous: value.previous.map(|value| value.into()),
                 }
             }
         }
@@ -7681,6 +7885,8 @@ pub mod brains {
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_SemanticCapability {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub projection: Option<__xidl_in_Files::brains_ProjectionStatus>,
             pub model_id: String,
             pub dimensions: u64,
             pub vector_index_version: i64,
@@ -7697,6 +7903,7 @@ pub mod brains {
         impl From<super::SemanticCapability> for brains_SemanticCapability {
             fn from(value: super::SemanticCapability) -> Self {
                 Self {
+                    projection: value.projection.map(|value| value.into()),
                     model_id: value.model_id,
                     dimensions: value.dimensions,
                     vector_index_version: value.vector_index_version,
@@ -7715,6 +7922,7 @@ pub mod brains {
         impl From<brains_SemanticCapability> for super::SemanticCapability {
             fn from(value: brains_SemanticCapability) -> Self {
                 Self {
+                    projection: value.projection.map(|value| value.into()),
                     model_id: value.model_id,
                     dimensions: value.dimensions,
                     vector_index_version: value.vector_index_version,
@@ -7748,6 +7956,10 @@ pub mod brains {
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_SemanticReconcileResult {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skipped_revisions: Option<Vec<__xidl_in_Files::brains_SkippedRevision>>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub projection: Option<__xidl_in_Files::brains_ProjectionStatus>,
             pub processed: i64,
             pub states: ::std::collections::BTreeMap<String, u64>,
         }
@@ -7755,6 +7967,10 @@ pub mod brains {
         impl From<super::SemanticReconcileResult> for brains_SemanticReconcileResult {
             fn from(value: super::SemanticReconcileResult) -> Self {
                 Self {
+                    skipped_revisions: value
+                        .skipped_revisions
+                        .map(|value| value.into_iter().map(|value| value.into()).collect()),
+                    projection: value.projection.map(|value| value.into()),
                     processed: value.processed,
                     states: value.states.into_iter().collect(),
                 }
@@ -7764,8 +7980,41 @@ pub mod brains {
         impl From<brains_SemanticReconcileResult> for super::SemanticReconcileResult {
             fn from(value: brains_SemanticReconcileResult) -> Self {
                 Self {
+                    skipped_revisions: value
+                        .skipped_revisions
+                        .map(|value| value.into_iter().map(|value| value.into()).collect()),
+                    projection: value.projection.map(|value| value.into()),
                     processed: value.processed,
                     states: value.states.into_iter().collect(),
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_SkippedRevision {
+            pub model_id: String,
+            pub path: String,
+            pub revision: String,
+            pub reason: String,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::SkippedRevision> for brains_SkippedRevision {
+            fn from(value: super::SkippedRevision) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    path: value.path,
+                    revision: value.revision,
+                    reason: value.reason,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_SkippedRevision> for super::SkippedRevision {
+            fn from(value: brains_SkippedRevision) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    path: value.path,
+                    revision: value.revision,
+                    reason: value.reason,
                 }
             }
         }
@@ -7966,6 +8215,35 @@ pub mod brains {
                 }
             }
         }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub enum brains_WaitReason {
+            #[serde(rename = "quota")]
+            Quota,
+            #[serde(rename = "credentials")]
+            Credentials,
+            #[serde(rename = "unavailable")]
+            Unavailable,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::WaitReason> for brains_WaitReason {
+            fn from(value: super::WaitReason) -> Self {
+                match value {
+                    super::WaitReason::Quota => Self::Quota,
+                    super::WaitReason::Credentials => Self::Credentials,
+                    super::WaitReason::Unavailable => Self::Unavailable,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_WaitReason> for super::WaitReason {
+            fn from(value: brains_WaitReason) -> Self {
+                match value {
+                    brains_WaitReason::Quota => Self::Quota,
+                    brains_WaitReason::Credentials => Self::Credentials,
+                    brains_WaitReason::Unavailable => Self::Unavailable,
+                }
+            }
+        }
     }
     #[allow(
         non_snake_case,
@@ -8021,6 +8299,33 @@ pub mod brains {
                     reserved: value.reserved,
                     remaining: value.remaining,
                     reset_at: value.reset_at,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_BuildWait {
+            pub reason: __xidl_out_Files::brains_WaitReason,
+            pub message: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub retry_after: Option<i64>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::BuildWait> for brains_BuildWait {
+            fn from(value: super::BuildWait) -> Self {
+                Self {
+                    reason: value.reason.into(),
+                    message: value.message,
+                    retry_after: value.retry_after,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_BuildWait> for super::BuildWait {
+            fn from(value: brains_BuildWait) -> Self {
+                Self {
+                    reason: value.reason.into(),
+                    message: value.message,
+                    retry_after: value.retry_after,
                 }
             }
         }
@@ -8453,6 +8758,87 @@ pub mod brains {
             }
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub enum brains_GenerationPhase {
+            #[serde(rename = "building")]
+            Building,
+            #[serde(rename = "validating")]
+            Validating,
+            #[serde(rename = "active")]
+            Active,
+            #[serde(rename = "rejected")]
+            Rejected,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::GenerationPhase> for brains_GenerationPhase {
+            fn from(value: super::GenerationPhase) -> Self {
+                match value {
+                    super::GenerationPhase::Building => Self::Building,
+                    super::GenerationPhase::Validating => Self::Validating,
+                    super::GenerationPhase::Active => Self::Active,
+                    super::GenerationPhase::Rejected => Self::Rejected,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_GenerationPhase> for super::GenerationPhase {
+            fn from(value: brains_GenerationPhase) -> Self {
+                match value {
+                    brains_GenerationPhase::Building => Self::Building,
+                    brains_GenerationPhase::Validating => Self::Validating,
+                    brains_GenerationPhase::Active => Self::Active,
+                    brains_GenerationPhase::Rejected => Self::Rejected,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_GenerationStatus {
+            pub model_id: String,
+            pub phase: __xidl_out_Files::brains_GenerationPhase,
+            pub ready: u64,
+            pub pending: u64,
+            pub skipped: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub waiting: Option<__xidl_out_Files::brains_BuildWait>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub rejection: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub health_error: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub echoed_model: Option<String>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::GenerationStatus> for brains_GenerationStatus {
+            fn from(value: super::GenerationStatus) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    phase: value.phase.into(),
+                    ready: value.ready,
+                    pending: value.pending,
+                    skipped: value.skipped,
+                    waiting: value.waiting.map(|value| value.into()),
+                    rejection: value.rejection,
+                    health_error: value.health_error,
+                    echoed_model: value.echoed_model,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_GenerationStatus> for super::GenerationStatus {
+            fn from(value: brains_GenerationStatus) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    phase: value.phase.into(),
+                    ready: value.ready,
+                    pending: value.pending,
+                    skipped: value.skipped,
+                    waiting: value.waiting.map(|value| value.into()),
+                    rejection: value.rejection,
+                    health_error: value.health_error,
+                    echoed_model: value.echoed_model,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_HistoryPage {
             pub items: Vec<__xidl_out_Files::brains_Revision>,
             pub anchor_revision: String,
@@ -8802,6 +9188,30 @@ pub mod brains {
                     diff: value.diff,
                     base_revision: value.base_revision,
                     committed: value.committed.map(|value| value.into()),
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_ProjectionStatus {
+            pub target: __xidl_out_Files::brains_GenerationStatus,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub previous: Option<__xidl_out_Files::brains_GenerationStatus>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::ProjectionStatus> for brains_ProjectionStatus {
+            fn from(value: super::ProjectionStatus) -> Self {
+                Self {
+                    target: value.target.into(),
+                    previous: value.previous.map(|value| value.into()),
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_ProjectionStatus> for super::ProjectionStatus {
+            fn from(value: brains_ProjectionStatus) -> Self {
+                Self {
+                    target: value.target.into(),
+                    previous: value.previous.map(|value| value.into()),
                 }
             }
         }
@@ -9668,6 +10078,8 @@ pub mod brains {
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_SemanticCapability {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub projection: Option<__xidl_out_Files::brains_ProjectionStatus>,
             pub model_id: String,
             pub dimensions: u64,
             pub vector_index_version: i64,
@@ -9684,6 +10096,7 @@ pub mod brains {
         impl From<super::SemanticCapability> for brains_SemanticCapability {
             fn from(value: super::SemanticCapability) -> Self {
                 Self {
+                    projection: value.projection.map(|value| value.into()),
                     model_id: value.model_id,
                     dimensions: value.dimensions,
                     vector_index_version: value.vector_index_version,
@@ -9702,6 +10115,7 @@ pub mod brains {
         impl From<brains_SemanticCapability> for super::SemanticCapability {
             fn from(value: brains_SemanticCapability) -> Self {
                 Self {
+                    projection: value.projection.map(|value| value.into()),
                     model_id: value.model_id,
                     dimensions: value.dimensions,
                     vector_index_version: value.vector_index_version,
@@ -9735,6 +10149,10 @@ pub mod brains {
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_SemanticReconcileResult {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skipped_revisions: Option<Vec<__xidl_out_Files::brains_SkippedRevision>>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub projection: Option<__xidl_out_Files::brains_ProjectionStatus>,
             pub processed: i64,
             pub states: ::std::collections::BTreeMap<String, u64>,
         }
@@ -9742,6 +10160,10 @@ pub mod brains {
         impl From<super::SemanticReconcileResult> for brains_SemanticReconcileResult {
             fn from(value: super::SemanticReconcileResult) -> Self {
                 Self {
+                    skipped_revisions: value
+                        .skipped_revisions
+                        .map(|value| value.into_iter().map(|value| value.into()).collect()),
+                    projection: value.projection.map(|value| value.into()),
                     processed: value.processed,
                     states: value.states.into_iter().collect(),
                 }
@@ -9751,8 +10173,41 @@ pub mod brains {
         impl From<brains_SemanticReconcileResult> for super::SemanticReconcileResult {
             fn from(value: brains_SemanticReconcileResult) -> Self {
                 Self {
+                    skipped_revisions: value
+                        .skipped_revisions
+                        .map(|value| value.into_iter().map(|value| value.into()).collect()),
+                    projection: value.projection.map(|value| value.into()),
                     processed: value.processed,
                     states: value.states.into_iter().collect(),
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_SkippedRevision {
+            pub model_id: String,
+            pub path: String,
+            pub revision: String,
+            pub reason: String,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::SkippedRevision> for brains_SkippedRevision {
+            fn from(value: super::SkippedRevision) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    path: value.path,
+                    revision: value.revision,
+                    reason: value.reason,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_SkippedRevision> for super::SkippedRevision {
+            fn from(value: brains_SkippedRevision) -> Self {
+                Self {
+                    model_id: value.model_id,
+                    path: value.path,
+                    revision: value.revision,
+                    reason: value.reason,
                 }
             }
         }
@@ -9950,6 +10405,35 @@ pub mod brains {
                 Self {
                     by: value.by,
                     at: value.at,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub enum brains_WaitReason {
+            #[serde(rename = "quota")]
+            Quota,
+            #[serde(rename = "credentials")]
+            Credentials,
+            #[serde(rename = "unavailable")]
+            Unavailable,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::WaitReason> for brains_WaitReason {
+            fn from(value: super::WaitReason) -> Self {
+                match value {
+                    super::WaitReason::Quota => Self::Quota,
+                    super::WaitReason::Credentials => Self::Credentials,
+                    super::WaitReason::Unavailable => Self::Unavailable,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_WaitReason> for super::WaitReason {
+            fn from(value: brains_WaitReason) -> Self {
+                match value {
+                    brains_WaitReason::Quota => Self::Quota,
+                    brains_WaitReason::Credentials => Self::Credentials,
+                    brains_WaitReason::Unavailable => Self::Unavailable,
                 }
             }
         }

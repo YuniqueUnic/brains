@@ -310,8 +310,52 @@ import { xjson } from "xidl-typescript-codec";
                 unchanged: z.boolean()
 
         });
+    export const GenerationPhaseSchema = z.enum(["building", "validating", "active", "rejected"]);
+    export const WaitReasonSchema = z.enum(["quota", "credentials", "unavailable"]);
+
+        export const BuildWaitSchema = z.object({
+
+                reason: WaitReasonSchema,
+
+                message: z.string(),
+
+                retry_after: z.number().int().nullish().transform((value) => value ?? undefined)
+
+        });
+
+        export const GenerationStatusSchema = z.object({
+
+                model_id: z.string(),
+
+                phase: GenerationPhaseSchema,
+
+                ready: z.number().int().nonnegative(),
+
+                pending: z.number().int().nonnegative(),
+
+                skipped: z.number().int().nonnegative(),
+
+                waiting: BuildWaitSchema.nullish().transform((value) => value ?? undefined),
+
+                rejection: z.string().nullish().transform((value) => value ?? undefined),
+
+                health_error: z.string().nullish().transform((value) => value ?? undefined),
+
+                echoed_model: z.string().nullish().transform((value) => value ?? undefined)
+
+        });
+
+        export const ProjectionStatusSchema = z.object({
+
+                target: GenerationStatusSchema,
+
+                previous: GenerationStatusSchema.nullish().transform((value) => value ?? undefined)
+
+        });
 
         export const SemanticCapabilitySchema = z.object({
+
+                projection: ProjectionStatusSchema.nullish().transform((value) => value ?? undefined),
 
                 model_id: z.string(),
 
@@ -715,7 +759,23 @@ import { xjson } from "xidl-typescript-codec";
 
         });
 
+        export const SkippedRevisionSchema = z.object({
+
+                model_id: z.string(),
+
+                path: z.string(),
+
+                revision: z.string(),
+
+                reason: z.string()
+
+        });
+
         export const SemanticReconcileResultSchema = z.object({
+
+                skipped_revisions: z.array(SkippedRevisionSchema).nullish().transform((value) => value ?? undefined),
+
+                projection: ProjectionStatusSchema.nullish().transform((value) => value ?? undefined),
 
                 processed: z.number().int(),
 

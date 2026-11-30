@@ -25,7 +25,7 @@ where
         };
         let candidates = provider.query(&query.q).await?;
         let total = candidates.items.len();
-        let provider_complete = candidates.complete;
+        let mut provider_complete = candidates.complete;
         let mut checked_count = 0;
         let mut seen = BTreeSet::new();
         let mut hits = Vec::new();
@@ -46,9 +46,11 @@ where
                 continue;
             }
             let Some(head) = self.heads.get(&path).await? else {
+                provider_complete = false;
                 continue;
             };
             if head.head.state != HeadState::Live || head.head.revision != revision_id {
+                provider_complete = false;
                 continue;
             }
             let Some(content) = &revision.content else {

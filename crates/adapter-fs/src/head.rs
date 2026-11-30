@@ -78,7 +78,7 @@ impl HeadStore for FsHeadStore {
                 "HEAD path must match the CAS path".into(),
             ));
         }
-        let _change =
+        let observer =
             self.store.head_changes.read().map_err(|_| {
                 DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
             })?;
@@ -100,6 +100,10 @@ impl HeadStore for FsHeadStore {
             .store
             .head_file(path)
             .and_then(|target| self.under_lock(path, &target, expected, new_head));
+        // A post-rename directory sync error can leave the new HEAD visible.
+        if !matches!(outcome, Ok(CasOutcome::PreconditionFailed)) {
+            self.notify_change(&observer, path);
+        }
         let _ = lock.seek(std::io::SeekFrom::Start(0));
         let _ = lock.unlock();
         outcome
@@ -107,7 +111,7 @@ impl HeadStore for FsHeadStore {
 
     /// Lock → verify token → remove the file → unlock (mirror of `cas`).
     async fn remove(&self, path: &VaultPath, expected: &ExpectedHead) -> DomainResult<CasOutcome> {
-        let _change =
+        let observer =
             self.store.head_changes.read().map_err(|_| {
                 DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
             })?;
@@ -143,6 +147,9 @@ impl HeadStore for FsHeadStore {
         } else {
             CasOutcome::PreconditionFailed
         };
+        if matches!(outcome, CasOutcome::Committed) {
+            self.notify_change(&observer, path);
+        }
         let _ = lock.seek(std::io::SeekFrom::Start(0));
         let _ = lock.unlock();
         Ok(outcome)
@@ -159,17 +166,48 @@ impl HeadStore for FsHeadStore {
 }
 
 impl FsHeadStore {
-    /// Run a short local operation against one complete inventory. HEAD writes
-    /// can proceed concurrently with each other, but cannot change this view.
-    pub fn with_snapshot<T>(
+    /// Subscribe before inventory. Durable HEADs supply the recovery baseline on each open.
+    pub fn observe_changes(&self) -> DomainResult<std::sync::mpsc::Receiver<String>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *self
+            .store
+            .head_changes
+            .write()
+            .map_err(|_| DomainError::StorageUnavailable("HEAD observer lock poisoned".into()))? =
+            Some(sender);
+        Ok(receiver)
+    }
+
+    fn notify_change(&self, observer: &Option<std::sync::mpsc::Sender<String>>, path: &VaultPath) {
+        if let Some(observer) = observer {
+            let _ = observer.send(path.as_str().to_owned());
+            self.store
+                .head_sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.store
+            .head_sequence
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Exclude in-flight HEAD mutations only for the final generation-pointer transaction.
+    pub fn if_unchanged<T>(
         &self,
-        action: impl FnOnce(Vec<StoredHead>) -> DomainResult<T>,
-    ) -> DomainResult<T> {
-        let _snapshot =
+        sequence: u64,
+        commit: impl FnOnce() -> DomainResult<T>,
+    ) -> DomainResult<Option<T>> {
+        let _fence =
             self.store.head_changes.write().map_err(|_| {
-                DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
+                DomainError::StorageUnavailable("HEAD observer lock poisoned".into())
             })?;
-        action(self.list_current(None, None, usize::MAX)?)
+        if self.sequence() == sequence {
+            commit().map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     fn list_current(

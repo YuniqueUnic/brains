@@ -1,6 +1,9 @@
 //! Disposable native vector projection. A revision becomes queryable only after all its chunks commit.
 use super::config::Space;
-use brains_domain::{DomainError, DomainResult};
+use brains_domain::{
+    DomainError, DomainResult,
+    semantic_status::{BuildWait, GenerationPhase, GenerationStatus},
+};
 use brains_ports::{
     StoredHead,
     semantic::{SemanticCandidate, SemanticCandidates},
@@ -9,19 +12,47 @@ use futures::executor::block_on;
 use std::{collections::BTreeMap, path::Path};
 use turso::{Connection, IntoParams, Row, params};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum State {
-    Building,
+    Building(Option<BuildWait>),
     Validating,
     Active,
-    Failed(String),
+    Rejected(String),
 }
-
+impl State {
+    pub fn phase(&self) -> GenerationPhase {
+        match self {
+            Self::Building(_) => GenerationPhase::Building,
+            Self::Validating => GenerationPhase::Validating,
+            Self::Active => GenerationPhase::Active,
+            Self::Rejected(_) => GenerationPhase::Rejected,
+        }
+    }
+    fn decode(phase: String, detail: Option<String>) -> DomainResult<Self> {
+        let phase = serde_json::from_value(serde_json::Value::String(phase))
+            .map_err(|_| super::provider::unavailable("invalid stored generation phase"))?;
+        Ok(match phase {
+            GenerationPhase::Active => Self::Active,
+            GenerationPhase::Validating => Self::Validating,
+            GenerationPhase::Rejected => Self::Rejected(
+                detail.ok_or_else(|| super::provider::unavailable("missing rejection reason"))?,
+            ),
+            GenerationPhase::Building => Self::Building(
+                detail
+                    .map(|w| serde_json::from_str(&w))
+                    .transpose()
+                    .map_err(|_| super::provider::unavailable("invalid stored build wait"))?,
+            ),
+        })
+    }
+}
+#[derive(Clone)]
 pub struct Generation {
     pub id: i64,
     pub space: Space,
     pub state: State,
-    pub last_error: String,
+    pub active_health: Option<String>,
+    pub echoed_model: Option<String>,
 }
 pub struct Store {
     conn: Connection,
@@ -97,6 +128,25 @@ impl Store {
             .ok_or_else(|| DomainError::InvalidArgument("semantic path must be UTF-8".into()))?;
         let database = block_on(turso::Builder::new_local(path).build()).map_err(db)?;
         let conn = database.connect().map_err(db)?;
+        // The first native preview used one reason column for both active health and failure.
+        let columns = rows(&conn, "PRAGMA table_info(generations)", (), |r| {
+            r.get::<String>(1)
+        })?;
+        if columns.iter().any(|c| c == "reason") {
+            transaction(&conn, |c| {
+                block_on(c.execute_batch("DROP INDEX IF EXISTS one_active_generation; ALTER TABLE generations RENAME TO preview_generations; ALTER TABLE items ADD COLUMN skip_reason TEXT;")).map_err(db)?;
+                block_on(c.execute_batch(include_str!("schema.sql"))).map_err(db)?;
+                // Previously any failure was terminal. Re-admit old candidates for classification.
+                block_on(c.execute_batch(
+                    "INSERT INTO generations(id,identity,state,active_health)
+                    SELECT id,identity,CASE WHEN state='failed' THEN 'building' ELSE state END,
+                    CASE WHEN state='active' THEN NULLIF(reason,'') END FROM preview_generations;
+                    DROP TABLE preview_generations;",
+                ))
+                .map_err(db)?;
+                Ok(())
+            })?;
+        }
         block_on(conn.execute_batch(include_str!("schema.sql"))).map_err(db)?;
         Ok(Self {
             conn,
@@ -109,8 +159,8 @@ impl Store {
         transaction(&self.conn, |c| {
             run(
                 c,
-                "INSERT INTO generations(identity,state) VALUES (?1,'building') ON CONFLICT(identity) DO NOTHING",
-                params![key.as_str()],
+                "INSERT INTO generations(identity,state) VALUES (?1,?2) ON CONFLICT(identity) DO NOTHING",
+                params![key.as_str(), GenerationPhase::Building.as_str()],
             )?;
             let id: i64 = rows(
                 c,
@@ -130,8 +180,8 @@ impl Store {
     fn prune(c: &Connection, target: i64) -> DomainResult<()> {
         for old in rows(
             c,
-            "SELECT id FROM generations WHERE id<>?1 AND state<>'active'",
-            params![target],
+            "SELECT id FROM generations WHERE id<>?1 AND state<>?2",
+            params![target, GenerationPhase::Active.as_str()],
             |row| row.get::<i64>(0),
         )? {
             Self::discard(c, old)?;
@@ -153,82 +203,92 @@ impl Store {
     pub fn generations(&self, target: i64) -> DomainResult<Vec<Generation>> {
         let data = rows(
             &self.conn,
-            "SELECT id,identity,state,reason FROM generations WHERE state='active' OR id=?1 ORDER BY CASE WHEN state='active' THEN 0 ELSE 1 END,id",
-            params![target],
+            "SELECT id,identity,state,detail,active_health,echoed_model FROM generations WHERE id=?1 OR state=?2 ORDER BY id=?1 DESC",
+            params![target, GenerationPhase::Active.as_str()],
             |r| {
                 Ok((
                     r.get(0)?,
                     r.get::<String>(1)?,
-                    r.get::<String>(2)?,
-                    r.get::<String>(3)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
                 ))
             },
         )?;
         data.into_iter()
-            .map(|(id, identity, status, last_error)| {
-                let state = match status.as_str() {
-                    "building" => State::Building,
-                    "validating" => State::Validating,
-                    "active" => State::Active,
-                    "failed" => State::Failed(last_error.clone()),
-                    _ => {
-                        return Err(DomainError::IndexUnavailable(
-                            "invalid native semantic generation state".into(),
-                        ));
-                    }
-                };
-                let space = serde_json::from_str(&identity).map_err(|_| {
-                    DomainError::IndexUnavailable("invalid stored model identity".into())
-                })?;
-                Ok(Generation {
-                    id,
-                    space,
-                    state,
-                    last_error,
-                })
-            })
+            .map(
+                |(id, identity, phase, detail, active_health, echoed_model)| {
+                    let space = serde_json::from_str(&identity).map_err(|_| {
+                        super::provider::unavailable("invalid stored model identity")
+                    })?;
+                    Ok(Generation {
+                        id,
+                        space,
+                        state: State::decode(phase, detail)?,
+                        active_health,
+                        echoed_model,
+                    })
+                },
+            )
             .collect()
     }
-
     pub fn state(&self, id: i64, state: State) -> DomainResult<()> {
-        let (name, reason) = match &state {
-            State::Building => ("building", ""),
-            State::Validating => ("validating", ""),
-            State::Active => ("active", ""),
-            State::Failed(e) => ("failed", e.as_str()),
+        let detail = match &state {
+            State::Building(Some(wait)) => Some(
+                serde_json::to_string(wait).map_err(|e| DomainError::Internal(e.to_string()))?,
+            ),
+            State::Rejected(why) => Some(why.clone()),
+            _ => None,
         };
         run(
             &self.conn,
-            "UPDATE generations SET state=?2,reason=?3 WHERE id=?1",
-            params![id, name, reason],
+            "UPDATE generations SET state=?2,detail=?3 WHERE id=?1",
+            params![id, state.phase().as_str(), detail],
         )?;
         Ok(())
     }
-    pub fn active_health(&self, id: i64, reason: &str) -> DomainResult<()> {
+    pub fn active_health(&self, id: i64, reason: Option<&str>) -> DomainResult<()> {
         run(
             &self.conn,
-            "UPDATE generations SET reason=?2 WHERE id=?1 AND state='active' AND reason<>?2",
-            params![id, reason],
+            "UPDATE generations SET active_health=?2 WHERE id=?1 AND state=?3 AND active_health IS NOT ?2",
+            params![id, reason, GenerationPhase::Active.as_str()],
         )?;
+        Ok(())
+    }
+    pub fn echo(&self, id: i64, echo: Option<&str>) -> DomainResult<()> {
+        if let Some(echo) = echo {
+            run(
+                &self.conn,
+                "UPDATE generations SET echoed_model=?2 WHERE id=?1 AND echoed_model IS NOT ?2",
+                params![id, echo],
+            )?;
+        }
         Ok(())
     }
     pub fn activate(&self, id: i64) -> DomainResult<()> {
         transaction(&self.conn, |c| {
-            // Only metadata changes while native HEAD writes are fenced. Reopening the
-            // vault also prunes superseded storage if the process exits after this transaction.
             run(
                 c,
-                "UPDATE generations SET state='building',reason='' WHERE state='active' AND id<>?1",
-                params![id],
+                "UPDATE generations SET state=?2,detail=NULL,active_health=NULL WHERE state=?3 AND id<>?1",
+                params![
+                    id,
+                    GenerationPhase::Building.as_str(),
+                    GenerationPhase::Active.as_str()
+                ],
             )?;
             if run(
                 c,
-                "UPDATE generations SET state='active',reason='' WHERE id=?1 AND state='validating'",
-                params![id],
+                "UPDATE generations SET state=?2,detail=NULL,active_health=NULL WHERE id=?1 AND state=?3",
+                params![
+                    id,
+                    GenerationPhase::Active.as_str(),
+                    GenerationPhase::Validating.as_str()
+                ],
             )? != 1
             {
-                return Err(DomainError::IndexUnavailable(
-                    "candidate generation changed during validation".into(),
+                return Err(super::provider::unavailable(
+                    "candidate generation changed during validation",
                 ));
             }
             Ok(())
@@ -302,6 +362,50 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn skip(&self, id: i64, path: &str, revision: &str, reason: &str) -> DomainResult<()> {
+        transaction(&self.conn, |c| {
+            let updated = run(
+                c,
+                "UPDATE items SET ready=2,skip_reason=?4 WHERE space=?1 AND path=?2 AND revision=?3 AND ready=0",
+                params![id, path, revision, reason],
+            )?;
+            if updated != 0 {
+                run(
+                    c,
+                    "DELETE FROM chunks WHERE space=?1 AND path=?2",
+                    params![id, path],
+                )?;
+            }
+            Ok(())
+        })
+    }
+    pub fn skipped(
+        &self,
+        g: &Generation,
+        limit: usize,
+    ) -> DomainResult<Vec<brains_ports::semantic::SkippedRevision>> {
+        rows(
+            &self.conn,
+            "SELECT path,revision,skip_reason FROM items WHERE space=?1 AND ready=2 ORDER BY path LIMIT ?2",
+            params![g.id, limit as i64],
+            |r| {
+                Ok(brains_ports::semantic::SkippedRevision {
+                    model_id: g.space.model.clone(),
+                    path: r.get(0)?,
+                    revision: r.get(1)?,
+                    reason: r.get(2)?,
+                })
+            },
+        )
+    }
+    pub fn resumed(&self, id: i64) -> DomainResult<()> {
+        run(
+            &self.conn,
+            "UPDATE generations SET detail=NULL WHERE id=?1 AND state=?2 AND detail IS NOT NULL",
+            params![id, GenerationPhase::Building.as_str()],
+        )?;
+        Ok(())
+    }
     pub fn chunk_count(&self, id: i64, path: &str) -> DomainResult<usize> {
         let n = rows(
             &self.conn,
@@ -315,17 +419,18 @@ impl Store {
         &self,
         id: i64,
         path: &str,
+        revision: &str,
         ordinal: usize,
         vector: &[f32],
-    ) -> DomainResult<()> {
+    ) -> DomainResult<bool> {
         let encoded =
             serde_json::to_string(vector).map_err(|e| DomainError::Internal(e.to_string()))?;
-        run(
+        let inserted = run(
             &self.conn,
-            "INSERT INTO chunks(space,path,ordinal,embedding) VALUES(?1,?2,?3,vector32(?4))",
-            params![id, path, ordinal as i64, encoded],
+            "INSERT INTO chunks(space,path,ordinal,embedding) SELECT ?1,?2,?3,vector32(?4) WHERE EXISTS(SELECT 1 FROM items WHERE space=?1 AND path=?2 AND revision=?5 AND ready=0)",
+            params![id, path, ordinal as i64, encoded, revision],
         )?;
-        Ok(())
+        Ok(inserted != 0)
     }
     pub fn nearest(
         &self,
@@ -354,7 +459,14 @@ impl Store {
                 "nonfinite vector distance".into(),
             ));
         }
-        let complete = hits.len() <= limit && self.pending(id, 1)?.is_empty();
+        let complete = hits.len() <= limit
+            && rows(
+                &self.conn,
+                "SELECT 1 FROM items WHERE space=?1 AND ready IN (0,2) LIMIT 1",
+                params![id],
+                |r| r.get::<i64>(0),
+            )?
+            .is_empty();
         hits.truncate(limit);
         Ok(SemanticCandidates {
             items: hits,
@@ -370,33 +482,41 @@ impl Store {
         )?
         .is_empty())
     }
-    pub fn counts(&self, target: i64) -> DomainResult<BTreeMap<String, u64>> {
-        let mut result = BTreeMap::new();
-        for (name, n) in rows(
+    pub fn status(&self, g: &Generation) -> DomainResult<GenerationStatus> {
+        let mut status = GenerationStatus {
+            model_id: g.space.model.clone(),
+            phase: g.state.phase(),
+            ready: 0,
+            pending: 0,
+            skipped: 0,
+            waiting: match &g.state {
+                State::Building(w) => w.clone(),
+                _ => None,
+            },
+            rejection: match &g.state {
+                State::Rejected(r) => Some(r.clone()),
+                _ => None,
+            },
+            health_error: g.active_health.clone(),
+            echoed_model: g.echoed_model.clone(),
+        };
+        for (kind, count) in rows(
             &self.conn,
-            "SELECT state,count(*) FROM generations WHERE state='active' OR id=?1 GROUP BY state",
-            params![target],
-            |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?)),
+            "SELECT ready,count(*) FROM items WHERE space=?1 GROUP BY ready",
+            params![g.id],
+            |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)? as u64)),
         )? {
-            result.insert(format!("generation_{name}"), n as u64);
+            match kind {
+                0 => status.pending = count,
+                1 => status.ready = count,
+                2 => status.skipped = count,
+                _ => {
+                    return Err(super::provider::unavailable(
+                        "invalid stored projection item state",
+                    ));
+                }
+            }
         }
-        for (state, n) in rows(
-            &self.conn,
-            "SELECT state,(SELECT count(*) FROM items WHERE space=?1 AND ready=0) FROM generations WHERE id=?1",
-            params![target],
-            |row| Ok((row.get::<String>(0)?, row.get::<i64>(1)?)),
-        )? {
-            result.insert(format!("target_{state}"), 1);
-            result.insert("target_pending".into(), n as u64);
-        }
-        for (name, n) in rows(
-            &self.conn,
-            "SELECT ready,count(*) FROM items WHERE space IN (SELECT id FROM generations WHERE state='active' OR id=?1) GROUP BY ready",
-            params![target],
-            |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
-        )? {
-            result.insert(if name == 0 { "pending" } else { "ready" }.into(), n as u64);
-        }
-        Ok(result)
+        Ok(status)
     }
 }

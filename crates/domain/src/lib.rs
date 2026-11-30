@@ -16,6 +16,7 @@ pub mod resources;
 pub mod retrieval;
 pub mod revision;
 pub mod scope;
+pub mod semantic_status;
 pub mod timestamp;
 
 pub use capabilities::{Capabilities, FullTextSearch, Runtime, SemanticCapability};

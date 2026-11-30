@@ -129,6 +129,40 @@ pub(crate) fn runtime(runtime: brains_domain::Runtime) -> contract::Runtime {
     }
 }
 
+pub(super) fn projection_status(
+    p: &brains_domain::semantic_status::ProjectionStatus,
+) -> contract::ProjectionStatus {
+    use brains_domain::semantic_status::{GenerationPhase, GenerationStatus, WaitReason};
+    let generation = |g: &GenerationStatus| contract::GenerationStatus {
+        model_id: g.model_id.clone(),
+        phase: match g.phase {
+            GenerationPhase::Building => contract::GenerationPhase::Building,
+            GenerationPhase::Validating => contract::GenerationPhase::Validating,
+            GenerationPhase::Active => contract::GenerationPhase::Active,
+            GenerationPhase::Rejected => contract::GenerationPhase::Rejected,
+        },
+        ready: g.ready,
+        pending: g.pending,
+        skipped: g.skipped,
+        waiting: g.waiting.as_ref().map(|w| contract::BuildWait {
+            reason: match w.reason {
+                WaitReason::Credentials => contract::WaitReason::Credentials,
+                WaitReason::Quota => contract::WaitReason::Quota,
+                WaitReason::Unavailable => contract::WaitReason::Unavailable,
+            },
+            message: w.message.clone(),
+            retry_after: w.retry_after,
+        }),
+        rejection: g.rejection.clone(),
+        health_error: g.health_error.clone(),
+        echoed_model: g.echoed_model.clone(),
+    };
+    contract::ProjectionStatus {
+        target: generation(&p.target),
+        previous: p.previous.as_ref().map(generation),
+    }
+}
+
 pub(crate) fn capabilities(
     state: &SharedState<impl Head, impl Rev, impl Blob, impl Idx>,
 ) -> contract::Capabilities {
@@ -166,6 +200,7 @@ pub(crate) fn capabilities(
             .semantic
             .as_ref()
             .map(|semantic| contract::SemanticCapability {
+                projection: semantic.projection.as_ref().map(projection_status),
                 model_id: semantic.model_id.clone(),
                 dimensions: semantic.dimensions as u64,
                 vector_index_version: semantic.vector_index_version,

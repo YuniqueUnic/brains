@@ -134,16 +134,6 @@ impl Library for BrainClient {
         let response = self.send(self.http.get(self.url("/api/v1/resources", "")))?;
         self.expect_json(response)
     }
-    fn semantic_states(&self) -> ClientResult<std::collections::BTreeMap<String, u64>> {
-        let response = self.send(
-            self.http
-                .post(self.url("/api/v1/maintenance/semantic/reconcile", ""))
-                .json(&brains_sdk::SemanticReconcileRequest { limit: Some(0) }),
-        )?;
-        Ok(self
-            .expect_json::<brains_sdk::SemanticReconcileResult>(response)?
-            .states)
-    }
     fn capabilities(&self) -> ClientResult<Capabilities> {
         let response = self.send(self.http.get(self.url("/api/v1/capabilities", "")))?;
         self.expect_json(response)

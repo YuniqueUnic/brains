@@ -1,259 +1,310 @@
-"""Native retrieval lifecycle with an offline, deterministic OpenAI-compatible test double."""
+"""Native semantic retrieval through real standalone and HTTP clients."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import secrets
-import threading
-import time
+import tempfile
+import unittest
 from unittest.mock import patch
-import urllib.error
-import urllib.request
 
-from cli_support import native_server
+from cli_support import Cli, native_server
+from semantic_fixture import Server, api, embedding_fixture
 
-
-@contextmanager
-def embedding_fixture():
-    class Endpoint:
-        def __init__(self):
-            self.calls = []
-            self.failure = None
-            self.online = True
-            self.hold = {}
-
-    endpoint = Endpoint()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_POST(self):
-            assert self.path == "/v1/embeddings"
-            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            text, model = payload["input"], payload["model"]
-            endpoint.calls.append((model, text))
-            if gate := endpoint.hold.get((model, text)):
-                entered, release = gate
-                entered.set()
-                if not release.wait(15):
-                    self.send_error(503)
-                    return
-            if not endpoint.online or endpoint.failure == (model, text):
-                self.send_error(503)
-                return
-            assert payload["encoding_format"] == "float"
-            terms = (("wheel", "punctur", "轮", "胎"), ("烘焙", "蛋糕", "甜点"), ("pay",))
-            axis = next((i for i, group in enumerate(terms) if any(term in text.lower() for term in group)), 3)
-            vector = [int(i == axis) for i in range(4)]
-            if model == "second":
-                vector.reverse()
-            body = json.dumps({"model": model, "data": [{"index": 0, "embedding": vector}]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}/v1/embeddings", endpoint
-        finally:
-            server.shutdown()
-            thread.join()
+WHEEL = "shared/wheel.md"
+RECIPE = "shared/recipe.md"
+SECTIONS = ("轮" * 32, "胎" * 32)
+PROBE = "Semantic retrieval readiness"
 
 
-def api(base, token, method, route, body=None, headers=None):
-    raw = json.dumps(body).encode() if isinstance(body, dict) else body
-    request = urllib.request.Request(base + "/api/v1/" + route, data=raw, method=method,
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(request, timeout=15) as response:
-        return json.load(response)
+class NativeSemanticJourneys(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cli = Cli(self.root)
+        self.data = self.root / "data"
+        self.cli("local", "init", self.data)
+        self.vault = self.data / "vaults/default"
+        self.file = self.vault / "semantic.json"
+        self.ledger = self.vault / "semantic-usage.json"
+        self.projection = self.vault / "semantic.turso.db"
+        self.url, self.model = self.enterContext(embedding_fixture())
+        self.settings = {"endpoints": {"test": {"url": self.url}}, "endpoint": "test", "model": "first",
+                         "dimensions": 4, "chunk_chars": 32, "max_requests_per_day": 200}
 
+    def configure(self, **changes):
+        self.settings.update(changes)
+        self.file.write_text(json.dumps(self.settings), encoding="utf-8")
 
-def exercise_native_semantic(cli, root, data):
-    with embedding_fixture() as (url, model):
-        vault = data / "vaults/default"
-        file = vault / "semantic.json"
-        ledger = vault / "semantic-usage.json"
-        projection = vault / "semantic.turso.db"
-        settings = {"endpoints": {"test": {"url": url}}, "endpoint": "test", "model": "first",
-                    "dimensions": 4, "chunk_chars": 32, "max_requests_per_day": 200}
+    def add(self, path, text):
+        self.cli("local", "put", path, "--create", data=text.encode())
 
-        def configure(**changes):
-            settings.update(changes)
-            file.write_text(json.dumps(settings), encoding="utf-8")
+    def corpus(self):
+        for path, text in [(WHEEL, "".join(SECTIONS)), (RECIPE, "烘焙蛋糕"), ("private/pay.md", "Payroll records")]:
+            self.add(path, text)
 
-        def cap(profile="local"):
-            return json.loads(cli(profile, "capabilities", "--json"))
+    def cap(self):
+        return json.loads(self.cli("local", "capabilities", "--json"))
 
-        def semantic_first(profile, query, path):
-            rows = [json.loads(line) for line in cli(profile, "search", query, "--mode", "hybrid", "--json").splitlines()]
-            hit, = [row for row in rows if {"retriever": "semantic", "rank": 1} in row["retrieved_by"]]
-            assert (hit["path"], hit["indexed_revision"]) == (path, cli.stat(profile, path)["revision"])
+    def reindex(self, profile="local", expected=0):
+        return self.cli(profile, "reindex", "--all-pages", "--limit", "1", expected=expected)
 
-        sections = ("轮" * 32, "胎" * 32)
-        wheel = "shared/wheel.md"
-        recipe = "shared/recipe.md"
-        for path, text in [(wheel, "".join(sections)), (recipe, "烘焙蛋糕"), ("private/pay.md", "Payroll records")]:
-            cli("local", "put", path, "--create", data=text.encode())
-        assert not cap()["features"]["semantic_search"] and not projection.exists()
-        assert model.calls == []
-        configure()
-        seeded = root / "seeded-semantic"
-        cli("seed-check", "init", seeded)
-        (seeded / "vaults/default/semantic.json").write_bytes(file.read_bytes())
-        with native_server(root, seeded, "default", seed_templates=True) as (base, token):
-            state = api(base, token, "POST", "maintenance/semantic/reconcile", {"limit": 0})
-            assert state["states"]["target_pending"] > 0 and model.calls == []
-        with patch.dict(os.environ, {"BRAINS_DISABLE": "semantic"}):
-            with native_server(root, data, "default") as (base, root_token):
-                disabled = api(base, root_token, "GET", "capabilities")
-                assert not disabled["features"]["semantic_search"] and not projection.exists()
-        assert not cap()["features"]["semantic_search"] and model.calls == []
-        assert b"semantic target active" in cli("local", "reindex", "--all-pages", "--limit", "1")
-        assert cap()["semantic"]["model_id"] == "first"
-        semantic_first("local", "punctured wheel", wheel)
-        semantic_first("local", "生日甜点", recipe)
+    def first(self, profile, query, path):
+        rows = [json.loads(line) for line in self.cli(profile, "search", query, "--mode", "hybrid", "--json").splitlines()]
+        hit, = [r for r in rows if {"retriever": "semantic", "rank": 1} in r["retrieved_by"]]
+        self.assertEqual((hit["path"], hit["indexed_revision"]), (path, self.cli.stat(profile, path)["revision"]))
 
-        configure(model="second", dimensions=3)
-        failure = cli("local", "reindex", "--all-pages", expected=7)
-        assert b"semantic target failed" in failure and b"semantic retrieval ready: first" in failure
-        semantic_first("local", "生日甜点", recipe)
-        configure(dimensions=4)
-        model.failure = ("second", sections[1])
-        before = model.calls.count(("second", sections[0]))
-        cli("local", "reindex", "--all-pages", expected=7)
-        assert model.calls.count(("second", sections[0])) == before + 1
-        assert cap()["semantic"]["model_id"] == "first"
-        model.failure = None
-        cli("local", "reindex", "--all-pages", "--limit", "1")
-        assert model.calls.count(("second", sections[0])) == before + 1
-        assert cap()["semantic"]["model_id"] == "second"
-        semantic_first("local", "puncture", wheel)
+    @contextmanager
+    def server(self, **options):
+        with native_server(self.root, self.data, "default", **options) as (base, token):
+            self.cli.remote("semantic-http", base, token)
+            yield Server(base, token)
 
-        file.unlink()
-        cli.put("local", wheel, b"Repair the wheel, new edition.")
-        configure()
+    def test_given_configured_empty_vault_when_server_seeds_then_no_model_call_is_made(self):
+        self.assertFalse(self.cap()["features"]["semantic_search"])
+        self.configure()
+        with patch.dict(os.environ, {"BRAINS_DISABLE": "semantic"}), self.server() as server:
+            self.assertFalse(server.cap()["features"]["semantic_search"])
+            self.assertFalse(self.projection.exists())
+        with native_server(self.root, self.data, "default", token=server.token, seed_templates=True) as (base, token):
+            self.assertGreater(Server(base, token).status()["pending"], 0)
+        self.assertEqual(self.model.calls, [])
+
+    def test_given_two_languages_when_a_model_is_replaced_then_only_a_validated_generation_serves(self):
+        self.corpus()
+        self.configure()
+        self.assertIn(b"semantic target active", self.reindex())
+        self.first("local", "punctured wheel", WHEEL)
+        self.first("local", "生日甜点", RECIPE)
+        self.configure(model="second", dimensions=3)
+        failed = self.reindex(expected=7)
+        self.assertIn(b"semantic target rejected", failed)
+        self.assertIn(b"semantic retrieval ready: first", failed)
+        self.first("local", "生日甜点", RECIPE)
+        self.configure(dimensions=4)
+        self.model.errors["second", SECTIONS[1]] = (503, {})
+        self.reindex(expected=7)
+        self.assertEqual(self.cap()["semantic"]["projection"]["target"]["waiting"]["reason"], "unavailable")
+        before = self.model.calls.count(("second", SECTIONS[0]))
+        self.model.errors.clear()
+        with self.server() as server:
+            for _ in range(3):
+                if server.status(2)["phase"] == "active":
+                    break
+            self.assertEqual(server.cap()["semantic"]["model_id"], "second")
+            self.first("semantic-http", "puncture", WHEEL)
+        self.assertEqual(before, 1)
+        self.assertEqual(self.model.calls.count(("second", SECTIONS[0])), before)
+
+    def test_given_changed_and_scoped_notes_when_a_provider_fails_then_lexical_and_history_survive(self):
+        self.corpus()
+        self.configure()
+        self.reindex()
+        self.file.unlink()
+        self.cli.put("local", WHEEL, b"Repair the wheel, new edition.")
+        self.configure()
         scoped = secrets.token_urlsafe(24)
-        auth_file = data / "auth.json"
-        auth = json.loads(auth_file.read_text())
+        auth_file = self.data / "auth.json"
+        auth = json.loads(auth_file.read_text()) if auth_file.exists() else {"tokens": []}
         auth["tokens"].append({"id": "reader", "name": "shared reader", "enabled": True,
                                "token_sha256": hashlib.sha256(scoped.encode()).hexdigest(), "scopes": ["read:shared/"]})
-        auth_file.write_text(json.dumps(auth), encoding="utf-8")
-        with native_server(root, data, "default", token=root_token) as (base, token):
-            cli.remote("semantic-http", base, token)
+        auth_file.write_text(json.dumps(auth))
+        with self.server() as server:
+            self.assertEqual(server.status()["pending"], 1)
+            partial = server.search("puncture")
+            self.assertFalse(partial["complete"])
+            self.assertNotIn(WHEEL, [r["path"] for r in partial["items"]])
+            self.assertEqual(server.status(1)["pending"], 0)
+            self.first("semantic-http", "puncture", WHEEL)
+            scoped_hits = server.search("Payroll", scoped, prefix="shared")
+            self.assertTrue(scoped_hits["items"])
+            self.assertTrue(all(r["path"].startswith("shared/") for r in scoped_hits["items"]))
+            self.model.online = False
+            original = self.cli.stat("semantic-http", RECIPE)["revision"]
+            changed = server.put(RECIPE, "生日蛋糕独有词", original)
+            self.assertEqual(changed["semantic_state"], "blocked")
+            fallback = server.search("独有词")
+            self.assertFalse(fallback["complete"])
+            self.assertTrue(fallback["unavailable"])
+            self.assertEqual(fallback["items"][0]["path"], RECIPE)
+            self.assertFalse(any(c["retriever"] == "semantic" for r in fallback["items"] for c in r["retrieved_by"]))
+            self.model.online = True
+            self.assertFalse(server.search("甜点")["complete"])
+            self.assertEqual(server.status(2)["pending"], 0)
+            self.assertTrue(server.search("甜点")["complete"])
+            self.cli("semantic-http", "rm", RECIPE, "--force", "--if-revision", changed["revision"])
+            self.assertNotIn(RECIPE, [r["path"] for r in server.search("甜点")["items"]])
+            tomb = json.loads(self.cli("semantic-http", "history", RECIPE, "--json").splitlines()[0])["revision"]
+            self.cli("semantic-http", "restore", RECIPE, "--revision", original, "--if-revision", tomb)
+            self.first("semantic-http", "甜点", RECIPE)
+            live = self.cli.stat("semantic-http", RECIPE)["revision"]
+            self.cli("semantic-http", "rm", RECIPE, "--force", "--if-revision", live)
+            tomb = json.loads(self.cli("semantic-http", "history", RECIPE, "--json").splitlines()[0])["revision"]
+            api(server.base, server.token, "DELETE", "trash?path=shared%2Frecipe.md", headers={"If-Match": f'"{tomb}"'})
+            self.assertNotIn(RECIPE, [r["path"] for r in server.search("甜点")["items"]])
 
-            def find(text, reader=token, **filters):
-                return api(base, reader, "POST", "search", {"q": text, "mode": "hybrid", **filters})
-
-            def reconcile(size):
-                return api(base, token, "POST", "maintenance/semantic/reconcile", {"limit": size})
-
-            state = reconcile(0)["states"]
-            assert state["target_active"] == 1 and state["target_pending"] == 1
-            partial = find("puncture")
-            assert not partial["complete"]
-            assert all(row["path"] != wheel for row in partial["items"])
-            assert reconcile(1)["states"]["target_pending"] == 0
-            semantic_first("semantic-http", "puncture", wheel)
-            scoped_hits = find("Payroll", scoped, prefix="shared")
-            assert scoped_hits["items"] and all(row["path"].startswith("shared/") for row in scoped_hits["items"])
-            assert "private/pay.md" not in str(scoped_hits)
-
-            model.online = False
-            original = cli.stat("semantic-http", recipe)["revision"]
-            changed = api(base, token, "PUT", "file?path=shared/recipe.md", "生日蛋糕独有词".encode(),
-                          {"If-Match": f'"{original}"', "Content-Type": "text/markdown"})
-            assert changed["semantic_state"] == "blocked" and cli.stat("semantic-http", recipe)["revision"] == changed["revision"]
-            fallback = find("独有词")
-            assert not fallback["complete"] and fallback["unavailable"] and fallback["items"][0]["path"] == recipe
-            assert all(c["retriever"] != "semantic" for row in fallback["items"] for c in row["retrieved_by"])
-            model.online = True
-            assert not find("甜点")["complete"]
-            assert reconcile(2)["states"]["target_pending"] == 0
-            assert find("甜点")["complete"]
-            cli("semantic-http", "rm", recipe, "--force", "--if-revision", changed["revision"])
-            assert all(row["path"] != recipe for row in find("甜点")["items"])
-            tomb = json.loads(cli("semantic-http", "history", recipe, "--json").splitlines()[0])["revision"]
-            cli("semantic-http", "restore", recipe, "--revision", original, "--if-revision", tomb)
-            semantic_first("semantic-http", "甜点", recipe)
-            live = cli.stat("semantic-http", recipe)["revision"]
-            cli("semantic-http", "rm", recipe, "--force", "--if-revision", live)
-            tomb = json.loads(cli("semantic-http", "history", recipe, "--json").splitlines()[0])["revision"]
-            api(base, token, "DELETE", "trash?path=shared%2Frecipe.md", headers={"If-Match": f'"{tomb}"'})
-            assert all(row["path"] != recipe for row in find("甜点")["items"])
-
-        calls_before = len(model.calls)
-        missing_secret = "BRAINS_TEST_UNSET_EMBEDDING_CREDENTIAL"
-        cli.env.pop(missing_secret, None)
-        configure(endpoints={"test": {"url": url, "api_key_env": missing_secret}})
-        assert "credential" in cap()["semantic"]["unavailable_reason"]
-        cli("local", "search", "wheel", "--mode", "hybrid", expected=7)
-        assert len(model.calls) == calls_before
-        configure(endpoints={"test": {"url": url}})
-        attempts = json.loads(ledger.read_text())["requests"]
-        assert attempts == len(model.calls)
-        configure(max_requests_per_day=attempts)
-        assert not cap()["features"]["semantic_search"]
-        cli("local", "search", "wheel", "--mode", "hybrid", expected=7)
+    def test_given_a_durable_budget_when_credentials_or_storage_change_then_the_ceiling_survives(self):
+        self.add(WHEEL, "Repair the wheel")
+        self.configure()
+        self.reindex()
+        attempts = len(self.model.calls)
+        missing = "BRAINS_TEST_UNSET_EMBEDDING_CREDENTIAL"
+        self.cli.env.pop(missing, None)
+        self.configure(endpoints={"test": {"url": self.url, "api_key_env": missing}})
+        self.assertIn("credential", self.cap()["semantic"]["unavailable_reason"])
+        self.cli("local", "search", "wheel", "--mode", "hybrid", expected=7)
+        self.configure(endpoints={"test": {"url": self.url}}, max_requests_per_day=attempts)
+        self.assertFalse(self.cap()["features"]["semantic_search"])
+        self.cli("local", "search", "wheel", "--mode", "hybrid", expected=7)
         for mode in ("literal", "fts"):
-            assert wheel.encode() in cli("local", "search", "wheel", "--mode", mode)
+            self.assertIn(WHEEL.encode(), self.cli("local", "search", "wheel", "--mode", mode))
         for suffix in ("", "-wal", "-shm"):
-            (vault / (projection.name + suffix)).unlink(missing_ok=True)
-        cli("local", "reindex", "--all-pages", expected=7)
-        assert len(model.calls) == attempts == json.loads(ledger.read_text())["requests"]
-        assert cli("local", "cat", wheel) == b"Repair the wheel, new edition."
+            (self.vault / (self.projection.name + suffix)).unlink(missing_ok=True)
+        self.reindex(expected=7)
+        self.assertEqual(self.cli("local", "cat", WHEEL), b"Repair the wheel")
+        self.file.write_text("{")
+        broken = self.reindex(expected=7)
+        self.assertIn(b"semantic target unavailable", broken)
+        self.assertIn(b"invalid semantic.json", broken)
+        self.assertIn(WHEEL.encode(), self.cli("local", "search", "wheel", "--mode", "fts"))
+        self.assertEqual(len(self.model.calls), attempts)
+        self.assertEqual(json.loads(self.ledger.read_text())["requests"], attempts)
 
-        file.write_text("{", encoding="utf-8")
-        broken = cli("local", "reindex", "--all-pages", expected=7)
-        assert b"semantic target failed" in broken and b"invalid semantic.json" in broken
-        assert wheel.encode() in cli("local", "search", "wheel", "--mode", "fts")
-        assert len(model.calls) == attempts
+    def test_given_midbuild_quota_when_utc_day_rolls_over_then_an_ordinary_write_resumes_indexing(self):
+        for name in "abcdefghi":
+            self.add(name + ".md", name)
+        self.configure(max_requests_per_day=6)
+        with self.server() as server:
+            self.reindex("semantic-http", expected=7)
+            target = server.status()
+            self.assertEqual((target["phase"], target["pending"], target["waiting"]["reason"]), ("building", 3, "quota"))
+            usage = json.loads(self.ledger.read_text())
+            self.assertEqual(usage["requests"], 6)
+            # Advance the fixture across the UTC boundary without changing the host clock.
+            usage["day"] -= 1
+            self.ledger.write_text(json.dumps(usage))
+            server.put("j.md", "j")
+            target = server.until(lambda t: t["phase"] == "active")
+            self.assertEqual((target["phase"], target["ready"], target["pending"]), ("active", 10, 0))
+            self.assertEqual(json.loads(self.ledger.read_text())["requests"], 5)
 
+    def test_given_a_rejected_chunk_when_its_revision_is_skipped_then_other_notes_can_serve(self):
+        self.add("bad.md", "x" * 32 + "too dense")
+        self.add(WHEEL, "wheel")
+        self.configure()
+        self.model.errors["first", "too dense"] = (413, {})
+        self.model.echo = "underlying-model"
+        with self.server() as server:
+            self.reindex("semantic-http")
+            target = server.status()
+            self.assertEqual((target["phase"], target["pending"], target["skipped"]), ("active", 0, 1))
+            self.assertEqual(target["echoed_model"], "underlying-model")
+            self.assertEqual(server.cap()["semantic"]["projection"]["target"]["skipped"], 1)
+            skipped, = api(server.base, server.token, "POST", "maintenance/semantic/reconcile", {"limit": 0})["skipped_revisions"]
+            self.assertEqual((skipped["path"], skipped["revision"]), ("bad.md", self.cli.stat("semantic-http", "bad.md")["revision"]))
+            self.assertIn("413", skipped["reason"])
+            hits = server.search("wheel")
+            self.assertFalse(hits["complete"])
+            self.assertEqual(hits["items"][0]["path"], WHEEL)
+            self.assertNotIn("bad.md", [row["path"] for row in hits["items"]])
+            rev = self.cli.stat("semantic-http", "bad.md")["revision"]
+            server.put("bad.md", "corrected input", rev)
+            self.assertEqual(server.status()["skipped"], 0)
 
-def exercise_semantic_promotion_during_write(cli, root, data):
-    """A HEAD committed during the model probe must be indexed before the new model serves."""
-    with embedding_fixture() as (url, model):
-        cli("local", "put", "z.md", "--create", data=b"A punctured wheel")
-        configuration = data / "vaults/default/semantic.json"
-        settings = {"endpoints": {"test": {"url": url}}, "endpoint": "test", "model": "first",
-                    "dimensions": 4, "max_requests_per_day": 100}
-        configuration.write_text(json.dumps(settings))
-        cli("local", "reindex", "--all-pages")
-        settings["model"] = "second"
-        configuration.write_text(json.dumps(settings))
-        probe, late = "Semantic retrieval readiness", "Written after the first inventory"
-        at_probe, release_probe = threading.Event(), threading.Event()
-        at_late, release_late = threading.Event(), threading.Event()
-        model.hold = {("second", probe): (at_probe, release_probe), ("second", late): (at_late, release_late)}
-        with native_server(root, data, "default") as (base, token), ThreadPoolExecutor() as pool:
-            rebuilding = pool.submit(api, base, token, "POST", "maintenance/reindex", {"limit": 2})
+    def test_given_an_ambiguous_input_error_when_the_control_input_works_then_only_that_revision_is_skipped(self):
+        self.add("dense.md", "x" * 32 + "too long")
+        self.add(WHEEL, "wheel")
+        self.configure()
+        self.model.errors["first", "too long"] = (400, {})
+        with self.server() as server:
+            self.reindex("semantic-http")
+            target = server.status()
+            self.assertEqual((target["phase"], target["ready"], target["skipped"]), ("active", 1, 1))
+
+    def test_given_upstream_rate_limiting_when_both_lanes_retry_then_neither_sends_or_debits_early(self):
+        self.add(WHEEL, "wheel")
+        self.configure()
+        self.reindex()
+        with self.server() as server:
+            self.model.errors["first", "wheel"] = (401, {})
+            self.assertTrue(server.search("wheel")["unavailable"])
+            self.assertIn("401", server.cap()["semantic"]["unavailable_reason"])
+            self.model.errors.clear()
+            self.assertTrue(server.search("wheel")["items"])
+            self.assertTrue(server.cap()["features"]["semantic_search"])
+            self.model.errors["first", "limited"] = (429, {"Retry-After": "60"})
+            self.assertTrue(server.search("limited")["unavailable"])
+            attempts = len(self.model.calls)
+            self.assertEqual(server.put("new.md", "new")["semantic_state"], "blocked")
+            self.assertTrue(server.search("wheel")["unavailable"])
+            self.assertEqual(len(self.model.calls), attempts)
+            self.assertEqual(json.loads(self.ledger.read_text())["requests"], attempts)
+
+    def test_given_held_indexing_when_a_burst_exceeds_32_then_every_committed_revision_converges(self):
+        self.add(WHEEL, "wheel")
+        self.configure()
+        self.reindex()
+        gate = self.model.hold("first", "held write")
+        with self.server() as server, ThreadPoolExecutor(max_workers=43) as pool:
+            first = pool.submit(server.put, "held.md", "held write")
             try:
-                assert at_probe.wait(10)
-                saving = pool.submit(api, base, token, "PUT", "file?path=a.md", late.encode(),
-                                     {"If-None-Match": "*", "Content-Type": "text/markdown"})
-                deadline = time.monotonic() + 10
-                while True:
-                    try:
-                        head = api(base, token, "GET", "file?path=a.md&format=meta")
-                        break
-                    except urllib.error.HTTPError as error:
-                        error.close()
-                        if error.code != 404 or time.monotonic() >= deadline:
-                            raise
-                        time.sleep(.02)
-                release_probe.set()
-                assert at_late.wait(10)
-                assert api(base, token, "GET", "capabilities")["semantic"]["model_id"] == "first"
+                self.assertTrue(gate.entered.wait(10))
+                burst = [pool.submit(server.put, f"note{i:02d}.md", f"note {i}") for i in range(40)]
+                server.until(lambda t: t["pending"] == 41)
             finally:
-                release_probe.set()
-                release_late.set()
-            assert not rebuilding.result()["failed"] and saving.result()["revision"] == head["revision"]
-            available = api(base, token, "GET", "capabilities")
-            assert available["features"]["semantic_search"] and available["semantic"]["model_id"] == "second"
-            assert model.calls.count(("second", probe)) == 2
+                gate.release.set()
+            first.result()
+            for future in burst:
+                self.assertEqual(future.result()["semantic_state"], "pending")
+            target = server.status()
+            self.assertEqual((target["ready"], target["pending"]), (42, 0))
+            self.assertEqual(json.loads(self.ledger.read_text())["requests"], len(self.model.calls))
+
+    def test_given_held_indexing_when_a_query_times_out_then_hybrid_returns_lexical_results(self):
+        self.add(WHEEL, "wheel")
+        self.configure()
+        self.reindex()
+        index = self.model.hold("first", "held write")
+        query = self.model.hold("first", "wheel")
+        with self.server() as server, ThreadPoolExecutor() as pool:
+            pending = pool.submit(server.put, "held.md", "held write")
+            try:
+                self.assertTrue(index.entered.wait(10))
+                searching = pool.submit(server.search, "wheel")
+                self.assertTrue(query.entered.wait(4))
+                result = searching.result(timeout=4)
+                self.assertTrue(result["unavailable"])
+                self.assertFalse(result["complete"])
+                self.assertEqual(result["items"][0]["path"], WHEEL)
+                self.assertFalse(pending.done())
+            finally:
+                index.release.set()
+                query.release.set()
+            pending.result()
+            self.assertEqual(json.loads(self.ledger.read_text())["requests"], len(self.model.calls))
+
+    def test_given_a_write_during_a_probe_when_the_target_activates_then_it_contains_the_new_revision(self):
+        self.add("z.md", "A punctured wheel")
+        self.configure()
+        self.reindex()
+        self.configure(model="second")
+        late = "Written after first inventory"
+        probe = self.model.hold("second", PROBE)
+        note = self.model.hold("second", late)
+        with self.server() as server, ThreadPoolExecutor() as pool:
+            rebuild = pool.submit(api, server.base, server.token, "POST", "maintenance/reindex", {"limit": 2})
+            try:
+                self.assertTrue(probe.entered.wait(10))
+                saving = pool.submit(server.put, "a.md", late)
+                server.until(lambda t: t["phase"] == "validating" and t["pending"] == 1)
+                probe.release.set()
+                self.assertTrue(note.entered.wait(10))
+                self.assertEqual(server.cap()["semantic"]["model_id"], "first")
+            finally:
+                probe.release.set()
+                note.release.set()
+            self.assertFalse(rebuild.result()["failed"])
+            self.assertEqual(saving.result()["revision"], self.cli.stat("semantic-http", "a.md")["revision"])
+            self.assertEqual(server.cap()["semantic"]["model_id"], "second")
+            self.assertEqual(self.model.calls.count(("second", PROBE)), 2)
