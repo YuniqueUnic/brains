@@ -1,8 +1,12 @@
+import { readFile } from "node:fs/promises";
 import { test, expect } from "@playwright/test";
 import { resolveReference } from "../../../apps/web/src/components/markdown/references";
 import { parseMarkdownDocument } from "../../../apps/web/src/lib/document-metadata";
+import { initializePlanner } from "../../../sdk/planner/index";
 
-test("relative links select siblings, encoded names stay intact, and ambiguous short names stay unresolved", () => {
+test("relative links select siblings, encoded names stay intact, and ambiguous short names stay unresolved", async () => {
+  const wasm = await readFile(new URL("../../../sdk/planner/generated/planner_bg.wasm", import.meta.url));
+  await initializePlanner(wasm);
   const files = [
     "note.md",
     "docs/note.md",
