@@ -119,11 +119,20 @@ impl ApplyReport {
     }
 }
 
+pub(crate) fn move_complete(client: &dyn Library, m: &FileMove, op: &HexId) -> ClientResult<bool> {
+    let source = head(client, &m.source)?.map(receipt).transpose()?;
+    Ok(decision(client, &m.target, |history| {
+        m.next(op, source.as_ref(), history)
+    })?
+    .0 == NextStep::Complete)
+}
+
 fn move_file(
     client: &dyn Library,
     m: &FileMove,
     op: &HexId,
     visible: &[Scope],
+    before_write: &impl Fn(&FileMove) -> ClientResult<()>,
 ) -> StepResult<Outcome> {
     let source = head(client, &m.source)?.map(receipt).transpose()?;
     let choose = || {
@@ -137,12 +146,14 @@ fn move_file(
         NextStep::CopiedWithConflict { reason } => return Err(StepError::Partial(reason)),
         NextStep::TrashSource { if_revision } => {
             namespace(client, &m.target, visible)?;
+            before_write(m)?;
             client
                 .delete(&m.source, if_revision.as_str(), Some(op.as_str()))
                 .map(|_| ())
         }
         NextStep::Transfer => {
             namespace(client, &m.target, visible)?;
+            before_write(m)?;
             match client.transfer(
                 TransferKind::Move,
                 TransferBody {
@@ -260,6 +271,14 @@ fn redirect_state(client: &dyn Library, plan: &Plan, r: &RedirectSource) -> Step
 
 /// Apply the reviewed steps using their original operation ID and per-path preconditions.
 pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
+    apply_checked(client, plan, |_| Ok(()))
+}
+
+pub(crate) fn apply_checked(
+    client: &dyn Library,
+    plan: &Plan,
+    before_write: impl Fn(&FileMove) -> ClientResult<()>,
+) -> ClientResult<ApplyReport> {
     plan.validate(&vault_name(client)?)?;
     let review = plan.review();
     let op = &review.operation_id;
@@ -273,6 +292,16 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
         }
     ) {
         super::catalog::require_full_read(&visible)?;
+    }
+    if !plan.moves().is_empty() {
+        let endpoint = RetryingEndpoint::new(client, retry);
+        for prefix in super::catalog::read_prefixes(visible.clone()) {
+            let entries = endpoint.files_under(prefix.as_deref())?;
+            brains_sdk::planner::check_move_spellings(
+                entries.iter().map(|e| e.path.as_str()),
+                plan.moves(),
+            )?;
+        }
     }
     let mut report = ApplyReport {
         operation_id: op.to_string(),
@@ -343,7 +372,7 @@ pub fn apply(client: &dyn Library, plan: &Plan) -> ClientResult<ApplyReport> {
             StepKind::Move,
             &m.source,
             Some(&m.target),
-            retry_step(retry, || move_file(client, m, op, &visible)),
+            retry_step(retry, || move_file(client, m, op, &visible, &before_write)),
         );
         completed.insert(m.source.as_str(), done);
     }

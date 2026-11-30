@@ -1,4 +1,4 @@
-import init, { apply_rewrite, next_move, next_rewrite, plan_refactor, VaultReferences } from "./generated/planner.js";
+import init, { apply_rewrite, candidate_queries, check_move_spellings, next_inverse_transfer, next_inverse_write, next_move, next_rewrite, plan_refactor, VaultReferences, CopyHistory, heading_ids, rewrite_dependencies, verify_move_links } from "./generated/planner.js";
 
 export type Snapshot = {
   path: string;
@@ -36,6 +36,7 @@ export type Receipt = {
 export type NextStep =
   | {kind: "transfer" | "complete"}
   | {kind: "trash_source" | "write"; if_revision: string}
+  | {kind: "restore"; revision: string; if_revision: string}
   | {kind: "read_parent"; revision: string}
   | {kind: "conflict" | "copied_with_conflict"; reason: string};
 
@@ -73,4 +74,34 @@ export async function nextRewrite(operation: string, rewrite: Rewrite, moved: Fi
 /** Initialize once at application startup before rendering synchronous Markdown links. */
 export function vaultReferenceIndex(paths: readonly string[]) {
   return new VaultReferences(JSON.stringify(paths));
+}
+
+export { CopyHistory, heading_ids as headingIds };
+export async function checkMoveSpellings(paths: string[], moves: FileMove[]): Promise<void> {
+  await initializePlanner();
+  check_move_spellings(JSON.stringify(paths), JSON.stringify(moves));
+}
+export async function rewriteDependencies(plan: Plan, rewrite: Rewrite, original: string): Promise<string[]> {
+  await initializePlanner();
+  return JSON.parse(rewrite_dependencies(JSON.stringify(plan), JSON.stringify(rewrite), original));
+}
+export type ReviewedDocument = { path: string; before: string; after: string };
+export async function remainingMoveLinks(files: Snapshot[], moves: FileMove[], documents: ReviewedDocument[]): Promise<Record<string, Record<string, number[]>>> {
+  await initializePlanner();
+  return JSON.parse(verify_move_links(JSON.stringify(files), JSON.stringify(moves), JSON.stringify(documents)));
+}
+
+export function candidateQueries(targets: string[], mentions: string[]): {backlinks: string[]; literals: string[]} {
+  return JSON.parse(candidate_queries(JSON.stringify(targets), JSON.stringify(mentions)));
+}
+
+export type InverseWrite =
+  | { kind: "restore"; path: string; expected: string; revision: string }
+  | { kind: "retire"; path: string; expected: string };
+
+export function nextInverseWrite(op: string, step: InverseWrite, head: (Receipt & {restores_revision?: string | null}) | null): NextStep {
+  return JSON.parse(next_inverse_write(op, JSON.stringify(step), JSON.stringify(head)));
+}
+export function nextInverseTransfer(source: NextStep, target: NextStep): NextStep {
+  return JSON.parse(next_inverse_transfer(JSON.stringify(source), JSON.stringify(target)));
 }

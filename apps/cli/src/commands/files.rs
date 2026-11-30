@@ -4,7 +4,23 @@ use super::print_pretty;
 use brains_client::{ClientError, ClientResult, Library, Precondition, TransferKind};
 
 pub(crate) fn cat(client: &dyn Library, path: &str) -> ClientResult<i32> {
-    let (bytes, _etag) = client.get_raw(path)?;
+    let (bytes, _etag) = match client.get_raw(path) {
+        Err(mut error) if error.status == 410 => {
+            if let Some(entry) =
+                client.current_entry(path, brains_application::listing::ListSource::Store)?
+            {
+                eprintln!("Searching history for the move destination of {path}…");
+                let provenance = brains_client::refactor::move_provenance(client, &entry)?;
+                if let Some(target) = provenance.moved_to {
+                    error.message = format!("{path} moved to {target}");
+                } else if let Some(notice) = provenance.provenance_notice {
+                    error.message = format!("{}; {notice}", error.message);
+                }
+            }
+            return Err(error);
+        }
+        other => other?,
+    };
     use std::io::Write;
     std::io::stdout()
         .write_all(&bytes)
@@ -13,18 +29,55 @@ pub(crate) fn cat(client: &dyn Library, path: &str) -> ClientResult<i32> {
 }
 
 pub(crate) fn stat(client: &dyn Library, path: &str, json: bool) -> ClientResult<i32> {
-    let entry = client.get_meta(path)?;
+    let (entry, trashed) = match client.get_meta(path) {
+        Err(e) if e.status == 410 => {
+            let Some(entry) =
+                client.current_entry(path, brains_application::listing::ListSource::Store)?
+            else {
+                return Err(e);
+            };
+            (entry, Some(e))
+        }
+        other => (other?, None),
+    };
+    if trashed.is_some() {
+        eprintln!("Searching history for the move destination of {path}…");
+    }
+    let origin = brains_client::refactor::move_provenance(client, &entry)?;
+    if let Some(mut error) = trashed
+        && origin.moved_to.is_none()
+    {
+        if let Some(notice) = origin.provenance_notice {
+            error.message = format!("{}; {notice}", error.message);
+        }
+        return Err(error);
+    }
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&entry)
-                .map_err(|e| ClientError::transport(e.to_string()))?
-        );
+        #[derive(serde::Serialize)]
+        struct Stat<'a> {
+            #[serde(flatten)]
+            entry: &'a brains_api_types::Entry,
+            #[serde(flatten)]
+            provenance: &'a brains_client::refactor::MoveProvenance,
+        }
+        print_pretty(&Stat {
+            entry: &entry,
+            provenance: &origin,
+        })?;
     } else {
+        if let Some(notice) = origin.provenance_notice {
+            eprintln!("{notice}");
+        }
         println!("path        {}", entry.path);
         println!("revision    {}", entry.revision);
         println!("generation  {}", entry.generation);
         println!("state       {}", entry.state);
+        if let Some(source) = origin.moved_from {
+            println!("moved from  {source}");
+        }
+        if let Some(target) = origin.moved_to {
+            println!("moved to    {target}");
+        }
         if let Some(size) = entry.size {
             println!("size        {size}");
         }
@@ -108,33 +161,35 @@ pub(crate) fn put(
     Ok(0)
 }
 
-pub(crate) fn history(client: &dyn Library, path: &str, json: bool) -> ClientResult<i32> {
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = client.history(path, cursor.as_deref(), 20)?;
-        for revision in &page.items {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string(revision)
-                        .map_err(|e| ClientError::transport(e.to_string()))?
-                );
-            } else {
-                println!(
-                    "gen {:>4}  {}  {:8}  {}  {}",
-                    revision.generation,
-                    revision.created_at,
-                    revision.action,
-                    revision.revision,
-                    revision.parent.as_deref().unwrap_or("-")
-                );
+pub(crate) fn history(
+    client: &dyn Library,
+    path: &str,
+    follow: bool,
+    json: bool,
+) -> ClientResult<i32> {
+    brains_client::refactor::follow_history(client, path, follow, |revision| {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string(revision)
+                    .map_err(|e| ClientError::transport(e.to_string()))?
+            );
+        } else {
+            print!(
+                "gen {:>4}  {}  {:8}  {}  {}",
+                revision.generation,
+                revision.created_at,
+                revision.action,
+                revision.revision,
+                revision.parent.as_deref().unwrap_or("-")
+            );
+            if follow {
+                print!("  {}", revision.path);
             }
+            println!();
         }
-        match page.next_cursor.clone() {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
+        Ok(())
+    })?;
     Ok(0)
 }
 

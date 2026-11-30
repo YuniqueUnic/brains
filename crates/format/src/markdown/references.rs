@@ -1,5 +1,5 @@
 //! Resolve the reader's exact paths, root fallbacks, percent escapes and unique short names.
-use super::{LinkKind, has_uri_scheme, resolve_target};
+use super::{LinkKind, Markdown, SpanKind, has_uri_scheme, resolve_target};
 use brains_domain::VaultPath;
 use std::collections::BTreeSet;
 
@@ -64,4 +64,73 @@ pub fn reader_target<'a, P: Ord + std::borrow::Borrow<str> + AsRef<str>>(
         .filter(|p| reference_stem(p) == name || reference_stem(p).ends_with(&suffix));
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentLink {
+    pub target: String,
+    pub kind: LinkKind,
+    pub fragment: Option<String>,
+}
+impl Markdown<'_> {
+    /// Include same-note anchors and the reference styles the Web reader can open.
+    pub fn document_links(
+        &self,
+        source: &VaultPath,
+        files: &BTreeSet<&str>,
+        metadata: &[String],
+    ) -> Vec<DocumentLink> {
+        self.spans
+            .iter()
+            .filter_map(|span| match &span.kind {
+                SpanKind::Link { destination, .. } | SpanKind::Image { destination, .. } => {
+                    Some(destination.as_ref())
+                }
+                _ => None,
+            })
+            .chain(metadata.iter().map(String::as_str))
+            .filter_map(|url| DocumentLink::resolve(source, files, url.trim()))
+            .collect()
+    }
+}
+impl DocumentLink {
+    fn resolve(source: &VaultPath, files: &BTreeSet<&str>, url: &str) -> Option<Self> {
+        let fragment = url
+            .split_once('#')
+            .map(|(_, f)| f.to_owned())
+            .filter(|f| !f.is_empty());
+        if url.starts_with('#') {
+            return Some(Self {
+                target: source.to_string(),
+                kind: LinkKind::Internal,
+                fragment,
+            });
+        }
+        let resolved = resolve_target(source, url)?;
+        let target = if resolved.kind == LinkKind::Internal {
+            reader_target(files, source, url)
+                .map(str::to_owned)
+                .unwrap_or(resolved.target)
+        } else {
+            resolved.target
+        };
+        Some(Self {
+            target,
+            fragment: (resolved.kind == LinkKind::Internal)
+                .then_some(fragment)
+                .flatten(),
+            kind: resolved.kind,
+        })
+    }
+
+    pub fn anchor_valid(&self, headings: &BTreeSet<String>) -> Option<bool> {
+        let raw = self.fragment.as_deref()?;
+        Some(has_anchor(headings, raw))
+    }
+}
+
+pub fn has_anchor(headings: &BTreeSet<String>, raw: &str) -> bool {
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .is_ok_and(|decoded| headings.contains(decoded.as_ref()))
 }

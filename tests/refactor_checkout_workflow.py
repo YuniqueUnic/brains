@@ -1,0 +1,193 @@
+"""Refactor a tracked checkout while preserving links, provenance, and concurrent edits."""
+
+import json
+import subprocess
+
+
+def exercise_checkout_refactor(cli, profile, root):
+    def call(*args, **options):
+        return cli(profile, *args, **options)
+
+    def document(*args, **options):
+        return json.loads(call(*args, "--json", **options))
+
+    def rows(*args):
+        return [json.loads(line) for line in call(*args, "--json").splitlines()]
+
+    def create(path, text):
+        call("put", path, "--create", data=text.encode())
+
+    create("guide/topic.md", "# First edition\n")
+    headings = "Café & API\n==========\n\n# Intro\n## **Intro**\n## Intro-1\n## API  Guide\n\nFoo\nbar\n===\n"
+    cli.put(profile, "guide/topic.md", headings.encode())
+    create("notes/index.md", "---\nlinks:\n  Guide: '../guide/topic.md#caf%C3%A9--api'\n---\n"
+           "# Contents\n[self](#contents) [duplicate](../guide/topic.md#intro-1-1) "
+           "[spaces](../guide/topic.md#api-guide) [setext](../guide/topic.md#foo-bar) [missing](../guide/topic.md#absent)\n")
+    relation, = rows("links", "--backlinks", "--prefix", "guide/")
+    assert relation["source"] == "notes/index.md"
+    assert {f["fragment"]: f["valid"] for f in relation["fragments"]} == {
+        "intro-1-1": True, "api-guide": True, "foo-bar": True, "caf%C3%A9--api": True, "absent": False,
+    }
+    finding, = document("check", "--prefix", "notes/", expected=10)["findings"]
+    assert (finding["path"], finding["rule"]) == ("notes/index.md", "link-fragment-unresolved")
+    cli.put(profile, "notes/index.md", b"[topic](../guide/topic.md#foo-bar)\n")
+    call("check", "--prefix", "notes/")
+
+    call("mv", "guide/topic.md", "guide/intermediate.md")
+    call("mv", "guide/intermediate.md", "guide/current.md")
+    assert [r["path"] for r in rows("history", "guide/current.md", "--follow")] == [
+        "guide/current.md", "guide/intermediate.md", "guide/topic.md", "guide/topic.md",
+    ]
+    assert document("stat", "guide/current.md")["moved_from"] == "guide/intermediate.md"
+    assert document("stat", "guide/topic.md")["moved_to"] == "guide/intermediate.md"
+    old = subprocess.run([str(cli.binary), "--profile", profile, "cat", "guide/topic.md"],
+                         capture_output=True, env=cli.env, timeout=30)
+    assert old.returncode == 3 and b"moved to guide/intermediate.md" in old.stderr
+
+    create("original.md", "An ordinary copy")
+    pinned = document("stat", "original.md")["revision"]
+    call("cp", "original.md", "duplicate.md", "--if-revision", pinned)
+    cli.put(profile, "original.md", b"A later independent edition")
+    call("rm", "original.md", "--force", "--if-revision", document("stat", "original.md")["revision"])
+    assert "moved_from" not in document("stat", "duplicate.md")
+    assert rows("history", "duplicate.md", "--follow")[-1]["revision"] == pinned
+    call("stat", "original.md", expected=3)
+
+    create("work/a.md", "# Alpha\n[B](b.md#beta)\n")
+    create("work/b.md", "# Beta\n")
+    create("work/index.md", "[A](a.md#alpha) [B](/work/b.md#beta)\n")
+    create("external.md", "[A](/work/a.md#alpha)\n")
+    checkout = root / f"{profile}-checkout"
+    call("checkout", checkout, "--prefix", "work")
+    files = checkout / "work"
+    (files / "new").mkdir()
+    (files / "a.md").rename(files / "new/one.md")
+    (files / "b.md").rename(files / "two.md")
+    # An editor can prepend a CRLF line to a tracked LF note, or create a wholly CRLF note.
+    index = files / "index.md"
+    index.write_bytes(b"Unpublished paragraph.\r\n" + index.read_bytes())
+    (files / "fresh.md").write_bytes(b"[A](a.md#alpha)\r\n")
+    moves = [{"source": "work/a.md", "target": "work/new/one.md", "reason": "identical content"},
+             {"source": "work/b.md", "target": "work/two.md", "reason": "identical content"}]
+    assert document("status", checkout)["moves"] == moves
+    preview = document("push", checkout, "--dry-run")
+    assert preview["moves"] == moves and preview["written"] == 2
+    assert set(preview["rewrites"]) == {"work/new/one.md", "work/index.md", "work/fresh.md", "external.md"}
+    assert not (checkout / ".brain/refactor-plan.json").exists()
+    assert call("cat", "work/index.md").startswith(b"[A]")
+    result = document("push", checkout)
+    assert result["moves"] == moves and not result["conflicts"]
+    assert (files / "new/one.md").read_bytes() == b"# Alpha\n[B](../two.md#beta)\n"
+    assert call("cat", "work/index.md") == index.read_bytes() == (
+        b"Unpublished paragraph.\r\n[A](new/one.md#alpha) [B](/work/two.md#beta)\n"
+    )
+    assert call("cat", "work/fresh.md") == (files / "fresh.md").read_bytes() == b"[A](new/one.md#alpha)\r\n"
+    assert call("cat", "external.md") == b"[A](/work/new/one.md#alpha)\n"
+    assert not document("status", checkout)["rows"]
+    assert not document("push", checkout)["moves"]
+    call("check", "--prefix", "work")
+
+    # Hold the documented durable checkpoint just before the first write.
+    create("recover/old.md", "# Recover\n")
+    create("recover/ref.md", "[old](old.md)\n")
+    tracked = root / f"{profile}-recovery"
+    call("checkout", tracked, "--prefix", "recover")
+    (tracked / "recover/old.md").rename(tracked / "recover/new.md")
+    checkpoint = tracked / ".brain/refactor-plan.json"
+    review = document("mv", "recover/old.md", "recover/new.md", "--dry-run")["plan"]
+    checkpoint.write_text(json.dumps(review))
+    cli.put(profile, "recover/ref.md", b"Another author's paragraph.\n[old](old.md)\n")
+    assert document("push", tracked, expected=7)["conflicts"] == ["recover/ref.md"]
+    assert checkpoint.is_file() and document("stat", "recover/new.md")["moved_from"] == "recover/old.md"
+    destination_edit = b"# Revised after the move\n"
+    cli.put(profile, "recover/new.md", destination_edit)
+    assert not document("pull", tracked)["conflicts"]
+    repaired = tracked / "recover/ref.md"
+    repaired.write_bytes(repaired.read_bytes().replace(b"(old.md)", b"(new.md)"))
+    assert document("push", tracked)["reconciled"] == ["recover/ref.md"]
+    assert call("cat", "recover/ref.md") == b"Another author's paragraph.\n[old](new.md)\n"
+    assert call("cat", "recover/new.md") == (tracked / "recover/new.md").read_bytes() == destination_edit
+    assert not checkpoint.exists() and not document("status", tracked)["rows"]
+
+    create("dupes/left.md", "Equal bytes")
+    create("dupes/right.md", "Equal bytes")
+    create("dupes/empty.md", "")
+    create("dupes/space.md", " \u2003\n")
+    duplicates = root / f"{profile}-duplicates"
+    call("checkout", duplicates, "--prefix", "dupes")
+    for old_name, new_name in [("left.md", "one.md"), ("right.md", "two.md")]:
+        (duplicates / "dupes" / old_name).rename(duplicates / "dupes" / new_name)
+    assert not document("status", duplicates)["moves"]
+    result = document("push", duplicates)
+    assert (result["written"], result["trashed"], result["moves"]) == (2, 2, [])
+    (duplicates / "dupes/one.md").rename(duplicates / "out-of-scope.md")
+    for old, new in [("empty.md", "other-empty.md"), ("space.md", "other-space.md")]:
+        (duplicates / "dupes" / old).rename(duplicates / "dupes" / new)
+    (duplicates / "dupes/independent.md").write_text("An independent change")
+    pairs = document("status", duplicates)["moves"]
+    pair, = pairs
+    assert (pair["source"], pair["target"]) == ("dupes/one.md", "out-of-scope.md")
+    assert "outside checkout prefix dupes" in pair["reason"] and "--no-detect-moves" in pair["reason"]
+    human = call("push", duplicates, "--dry-run", expected=11)
+    assert all(value.encode() in human for value in pair.values())
+    assert document("push", duplicates, "--dry-run", expected=11)["moves"] == pairs
+    call("cat", "dupes/independent.md", expected=3)
+    report = document("push", duplicates, expected=11)
+    assert report["conflicts"] == ["out-of-scope.md"] and report["moves"] == pairs
+    assert call("cat", "dupes/one.md") == b"Equal bytes"
+    assert call("cat", "dupes/independent.md") == b"An independent change"
+    assert call("cat", "dupes/other-empty.md") == b""
+    assert call("cat", "dupes/other-space.md") == " \u2003\n".encode()
+    (duplicates / "dupes/two.md").rename(duplicates / "dupes/manual.md")
+    ordinary = document("push", duplicates, "--no-detect-moves")
+    assert (ordinary["written"], ordinary["trashed"], ordinary["moves"]) == (1, 2, [])
+    assert call("cat", "dupes/manual.md") == b"Equal bytes"
+    assert (duplicates / "out-of-scope.md").read_bytes() == b"Equal bytes"
+    call("cat", "out-of-scope.md", expected=3)
+
+    # One folder child is receipted before a collaborator blocks the second destination.
+    for name, body in [("old/a.md", b"First"), ("old/b.md", b"Second"), ("ordinary.md", b"Initial")]:
+        call("put", f"partial/{name}", "--create", data=body)
+    checkout = root / f"{profile}-partial"
+    call("checkout", checkout, "--prefix", "partial")
+    (checkout / "partial/old").rename(checkout / "partial/new")
+    checkpoint = checkout / ".brain/refactor-plan.json"
+    plan = document("mv", "partial/old", "partial/new", "--dry-run")["plan"]
+    checkpoint.write_text(json.dumps(plan))
+    call("put", "partial/new/b.md", "--create", data=b"A collaborator's destination")
+    result = document("push", checkout, expected=7)
+    assert "partial/new/b.md" in str(result["refactor"]) and checkpoint.exists()
+    assert call("cat", "partial/new/a.md") == b"First"
+    assert document("stat", "partial/new/a.md")["moved_from"] == "partial/old/a.md"
+    assert call("cat", "partial/old/b.md") == b"Second"
+    (checkout / "partial/old").mkdir(exist_ok=True)
+    (checkout / "partial/new/b.md").rename(checkout / "partial/old/b.md")
+    (checkout / "partial/ordinary.md").write_bytes(b"Unpublished edit")
+    for flags in (["--dry-run"], []):
+        refusal = subprocess.run([str(cli.binary), "--profile", profile, "push", str(checkout), *flags],
+                                 capture_output=True, env=cli.env, timeout=30)
+        assert refusal.returncode == 2, (refusal.stdout, refusal.stderr)
+        assert b"partial/old/b.md -> partial/new/b.md" in refusal.stderr
+        assert b"--discard-plan" in refusal.stderr
+    assert call("cat", "partial/ordinary.md") == b"Initial"
+    assert document("push", checkout, "--discard-plan", "--dry-run") == {"saved_plan": True, "discarded": False}
+    assert checkpoint.exists()
+    assert document("push", checkout, "--discard-plan") == {"saved_plan": True, "discarded": True}
+    assert not checkpoint.exists()
+    assert call("cat", "partial/old/b.md") == b"Second"
+    assert call("cat", "partial/new/b.md") == b"A collaborator's destination"
+    assert call("cat", "partial/new/a.md") == b"First"
+    assert call("cat", "partial/ordinary.md") == b"Initial"
+
+    # A stored tombstone keeps its original directory spelling after a reviewed move was prepared.
+    create("spelling/source.md", "Keep my history")
+    saved = root / f"{profile}-portable-plan.json"
+    saved.write_bytes(call("mv", "spelling/source.md", "archives/new.md", "--dry-run", "--json"))
+    create("Archives/old.md", "Retired")
+    call("rm", "Archives/old.md", "--force", "--if-revision", document("stat", "Archives/old.md")["revision"])
+    for args in [("mv", "spelling/source.md", "spelling/Source.md", "--dry-run"),
+                 ("mv", "--plan", str(saved))]:
+        rejected = subprocess.run([str(cli.binary), "--profile", profile, *args],
+                                  capture_output=True, env=cli.env, timeout=30)
+        assert rejected.returncode == 2 and b"old path keeps its history" in rejected.stderr
+    assert call("cat", "spelling/source.md") == b"Keep my history"

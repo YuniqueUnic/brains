@@ -10,6 +10,8 @@
 //! for files changed on both sides, using the same three-way text merge as
 //! `sync` where it is safe.
 
+mod moves;
+pub use moves::WorkingMove;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -77,6 +79,7 @@ pub enum SideChange {
 
 #[derive(Default, Serialize)]
 pub struct StatusReport {
+    pub moves: Vec<WorkingMove>,
     pub rows: Vec<StatusRow>,
     pub clean: usize,
 }
@@ -92,6 +95,12 @@ pub struct PullReport {
 
 #[derive(Default, Serialize)]
 pub struct PushReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refactor: Option<crate::refactor::ApplyReport>,
+    pub moves: Vec<WorkingMove>,
+    pub rewrites: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reconciled: Vec<String>,
     pub written: usize,
     pub trashed: usize,
     pub conflicts: Vec<String>,
@@ -175,7 +184,7 @@ pub fn checkout(
         ));
     }
     let prefix = brains_domain::path::normalize_prefix(prefix).unwrap_or("");
-    let files = endpoint.current_files()?;
+    let files = endpoint.files_under((!prefix.is_empty()).then_some(prefix))?;
     let mut manifest = Manifest::empty(prefix);
     let mut written = 0usize;
     for entry in &files {
@@ -207,10 +216,17 @@ pub fn checkout(
 
 /// Compare the working directory, the manifest and the store.
 pub fn status(endpoint: &dyn FileEndpoint, root: &Path) -> ClientResult<StatusReport> {
+    status_with_detection(endpoint, root, true)
+}
+fn status_with_detection(
+    endpoint: &dyn FileEndpoint,
+    root: &Path,
+    detect: bool,
+) -> ClientResult<StatusReport> {
     let manifest = require_manifest(root)?;
     let local = local_paths(root)?;
     let store: BTreeMap<_, _> = endpoint
-        .current_files()?
+        .files_under((!manifest.prefix.is_empty()).then_some(manifest.prefix.as_str()))?
         .into_iter()
         .map(|entry| (entry.path.clone(), entry))
         .collect();
@@ -253,6 +269,9 @@ pub fn status(endpoint: &dyn FileEndpoint, root: &Path) -> ClientResult<StatusRe
             }),
         }
     }
+    if detect {
+        report.moves = moves::detect(root, &report.rows, &manifest, &local)?;
+    }
     Ok(report)
 }
 
@@ -263,7 +282,7 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
     let report = status(endpoint, root)?;
     let mut result = PullReport::default();
     let store: BTreeMap<_, _> = endpoint
-        .current_files()?
+        .files_under((!manifest.prefix.is_empty()).then_some(manifest.prefix.as_str()))?
         .into_iter()
         .map(|entry| (entry.path.clone(), entry))
         .collect();
@@ -427,28 +446,111 @@ fn merge_with_base(
 /// (create-only for new files, tombstone for deletions), then refresh the
 /// manifest. A rejected precondition is a conflict; never retried with a
 /// fresh revision.
-pub fn push(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientResult<PushReport> {
-    use crate::retry::{FileMutation, RetryingEndpoint};
-    let endpoint = RetryingEndpoint::new(endpoint, Default::default());
+pub fn push(
+    client: &dyn crate::Library,
+    root: &Path,
+    dry_run: bool,
+    update_links: bool,
+) -> ClientResult<PushReport> {
+    push_with_options(
+        client,
+        root,
+        PushOptions {
+            dry_run,
+            update_links,
+            detect_moves: true,
+        },
+    )
+}
+
+pub struct PushOptions {
+    pub dry_run: bool,
+    pub update_links: bool,
+    pub detect_moves: bool,
+}
+
+pub fn discard_plan(root: &Path, dry_run: bool) -> ClientResult<bool> {
+    require_manifest(root)?;
+    moves::discard(root, dry_run)
+}
+
+pub fn push_with_options(
+    client: &dyn crate::Library,
+    root: &Path,
+    options: PushOptions,
+) -> ClientResult<PushReport> {
+    let PushOptions {
+        dry_run,
+        update_links,
+        detect_moves,
+    } = options;
+    if moves::has_recovery(root) && !detect_moves {
+        return Err(invalid(
+            "A saved move is pending. Use bsx push DIR --discard-plan with the same checkout directory before publishing ordinary additions and deletions.",
+        ));
+    }
+    let endpoint = crate::retry::RetryingEndpoint::new(client, Default::default());
     let mut manifest = require_manifest(root)?;
-    let report = status(&endpoint, root)?;
-    let local = local_paths(root)?;
+    let mut status = status_with_detection(&endpoint, root, detect_moves)?;
+    let (blocked, pending): (Vec<_>, Vec<_>) = status
+        .moves
+        .into_iter()
+        .partition(|m| !brains_domain::path::prefix_has(&manifest.prefix, &m.target));
+    let reserved: std::collections::BTreeSet<_> = blocked.iter().map(|m| &m.source).collect();
+    status.rows.retain(|r| !reserved.contains(&r.path));
+    status.moves = pending;
     let mut result = PushReport::default();
-    for row in report.rows {
+    if !status.moves.is_empty() || moves::has_recovery(root) {
+        moves::push_moves(
+            client,
+            root,
+            &mut manifest,
+            &status,
+            dry_run,
+            update_links,
+            &mut result,
+        )?;
+    } else {
+        push_rows(
+            &endpoint,
+            root,
+            &mut manifest,
+            status.rows.iter(),
+            dry_run,
+            &mut result,
+        )?;
+    }
+    for pair in blocked {
+        result.conflicts.push(pair.target.clone());
+        result.moves.push(pair);
+    }
+    result.conflicts.sort();
+    result.conflicts.dedup();
+    Ok(result)
+}
+
+fn push_rows<'a>(
+    endpoint: &crate::retry::RetryingEndpoint<'_>,
+    root: &Path,
+    manifest: &mut Manifest,
+    rows: impl Iterator<Item = &'a StatusRow>,
+    dry_run: bool,
+    result: &mut PushReport,
+) -> ClientResult<()> {
+    use crate::retry::FileMutation;
+    for row in rows {
         let Some(change) = row.local else { continue };
         let path = &row.path;
         let base = manifest.files.get(path);
         let bytes;
         let intent = match change {
             SideChange::Added | SideChange::Modified => {
-                let disk = local
-                    .get(path)
-                    .ok_or_else(|| invalid("working file vanished"))?;
-                bytes = std::fs::read(disk).map_err(io)?;
+                let disk = root.join(path);
+                bytes = crate::import::read_regular(root, &disk)?;
                 FileMutation::Put {
                     bytes: &bytes,
                     media_type: brains_domain::media_type_for(path),
-                    executable: crate::import::is_executable(disk)?,
+                    executable: crate::import::is_executable(&disk)?,
                     base: base.map_or(Precondition::Create, |base| {
                         Precondition::IfRevision(base.revision.clone())
                     }),
@@ -474,13 +576,13 @@ pub fn push(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
                 None if change == SideChange::Deleted && row.store == Some(SideChange::Deleted) => {
                     if !dry_run {
                         manifest.files.remove(path);
-                        write_manifest(root, &manifest)?;
+                        write_manifest(root, manifest)?;
                     }
                     result.trashed += 1;
                     continue;
                 }
                 None => {
-                    result.conflicts.push(row.path);
+                    result.conflicts.push(row.path.clone());
                     continue;
                 }
             }
@@ -490,7 +592,7 @@ pub fn push(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
             match endpoint.apply(path, &intent) {
                 Ok(mutation) => Some(mutation.entry),
                 Err(error) if matches!(error.status, 409 | 410 | 412) => {
-                    result.conflicts.push(row.path);
+                    result.conflicts.push(row.path.clone());
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -511,12 +613,12 @@ pub fn push(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
                     state: head.state,
                 },
             );
-            write_manifest(root, &manifest)?;
+            write_manifest(root, manifest)?;
         }
         match change {
             SideChange::Deleted => result.trashed += 1,
             _ => result.written += 1,
         }
     }
-    Ok(result)
+    Ok(())
 }

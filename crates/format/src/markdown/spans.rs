@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, ops::Range};
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 
 #[derive(Debug)]
 pub struct MarkdownSpan<'a> {
@@ -44,21 +44,22 @@ struct OpenLink<'a> {
 pub struct Markdown<'a> {
     pub source: &'a str,
     pub spans: Vec<MarkdownSpan<'a>>,
+    pub headings: std::collections::BTreeSet<String>,
 }
 
 impl<'a> Markdown<'a> {
     pub fn parse(source: &'a str) -> Self {
         // Brains footnotes can be backed by frontmatter sources instead of
         // Markdown definitions. This option also emits those references.
-        let options =
-            Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_OLD_FOOTNOTES;
-        let mut events = Parser::new_ext(source, options).into_offset_iter();
+        let mut events = Parser::new_ext(source, super::options()).into_offset_iter();
         let mut spans = Vec::new();
+        let mut headings = super::headings::HeadingCollector::default();
         let mut links: Vec<OpenLink> = Vec::new();
         let mut in_code_block = false;
         let mut line_start = true;
         let mut quote_depth = 0;
         while let Some((event, range)) = events.next() {
+            let _ = headings.observe(&event);
             if let Some(link) = links.last_mut()
                 && !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
             {
@@ -193,7 +194,11 @@ impl<'a> Markdown<'a> {
             };
             spans.push(MarkdownSpan { range, kind });
         }
-        Self { source, spans }
+        Self {
+            source,
+            spans,
+            headings: headings.finish(),
+        }
     }
 }
 

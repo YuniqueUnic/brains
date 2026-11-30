@@ -21,6 +21,7 @@ check_rules! {
     Frontmatter => "frontmatter",
     InferredUnsupported => "inferred-unsupported",
     LinkOutsideVault => "link-outside-vault",
+    LinkFragmentUnresolved => "link-fragment-unresolved",
     LinkUnresolved => "link-unresolved",
     OkfFrontmatterMissing => "okf-frontmatter-missing",
     OkfFrontmatterWarning => "okf-frontmatter-warning",

@@ -448,6 +448,13 @@ class LocalWorkflows(unittest.TestCase):
             self.cli.remote("remote", url, token)
             exercise_late_links_and_concurrent_replay(self.cli, "remote", self.root)
 
+    def test_checkout_moves_preserve_links_history_and_concurrent_edits(self):
+        from refactor_checkout_workflow import exercise_checkout_refactor
+        exercise_checkout_refactor(self.cli, "local", self.root)
+        with native_server(self.root, self.root / "checkout-server", "tracked") as (url, token):
+            self.cli.remote("remote", url, token)
+            exercise_checkout_refactor(self.cli, "remote", self.root)
+
     def test_http_partial_move_and_killed_cli_resume_without_duplicate_copies(self):
         """A real copy followed by a 409 or process interruption resumes without copying twice."""
         from refactor_workflow import exercise_refactor_recovery

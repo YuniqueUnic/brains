@@ -15,6 +15,7 @@
 use std::io::Read;
 use std::net::IpAddr;
 
+use brains_format::companion::yaml_scalar as yaml_quote;
 use serde::Serialize;
 
 use crate::{ClientError, ClientResult, Library, Precondition};
@@ -665,5 +666,3 @@ fn put_precondition(client: &dyn Library, path: &str) -> ClientResult<Preconditi
         Err(error) => Err(error),
     }
 }
-
-use crate::convert::yaml_scalar as yaml_quote;

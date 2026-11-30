@@ -140,5 +140,3 @@ pub fn convert_attachment<C: DocumentConverter>(
         unchanged: false,
     })
 }
-
-pub(crate) use brains_format::companion::yaml_scalar;

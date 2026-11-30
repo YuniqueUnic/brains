@@ -100,6 +100,18 @@ export function readDraft(path: string): EditorDraft | null {
   }
 }
 
+/** Publish a moved draft synchronously before reopening the destination editor. */
+export function relocateDraft(from: string, to: string) {
+  try {
+    const saved = localStorage.getItem(DRAFT_PREFIX + from);
+    if (!saved || localStorage.getItem(DRAFT_PREFIX + to)) return;
+    localStorage.setItem(DRAFT_PREFIX + to, saved);
+    if (localStorage.getItem(DRAFT_PREFIX + from) === saved) clearDraft(from);
+  } catch {
+    // Keep the original draft when browser storage cannot accept the destination.
+  }
+}
+
 /** Flush debounce-pending drafts synchronously (unload / tab hide). */
 export function flushDrafts() {
   for (const [path, pending] of draftPending) {

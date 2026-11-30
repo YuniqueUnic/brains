@@ -94,3 +94,19 @@ export function expandEntry(
     ...files.filter((entry) => entry.path.startsWith(`${path}/`)).map((entry) => entry.path),
   ];
 }
+
+/** Pick an unused sibling path, including tombstones reserved by the store. */
+export function duplicateTarget(path: string, entries: readonly { path: string }[]): string {
+  const slash = path.lastIndexOf("/");
+  const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
+  const name = slash >= 0 ? path.slice(slash + 1) : path;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  const taken = new Set(entries.map((entry) => entry.path));
+  let target = `${dir}${stem}-copy${ext}`;
+  for (let i = 1; taken.has(target); i += 1) {
+    target = `${dir}${stem}-copy-${i}${ext}`;
+  }
+  return target;
+}

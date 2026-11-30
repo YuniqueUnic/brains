@@ -28,8 +28,19 @@ pub(super) fn require_full_read(grants: &[Scope]) -> ClientResult<()> {
     })
 }
 
+pub(super) fn read_prefixes(grants: Vec<Scope>) -> Vec<Option<String>> {
+    if grants.iter().any(|s| s.prefix.is_none()) {
+        vec![None]
+    } else {
+        let mut allowed: BTreeSet<_> = grants.into_iter().filter_map(|s| s.prefix).collect();
+        let all = allowed.clone();
+        allowed.retain(|p| !all.iter().any(|a| a != p && prefix_has(a, p)));
+        allowed.into_iter().map(Some).collect()
+    }
+}
+
 pub(super) struct Catalog {
-    entries: Vec<Entry>,
+    pub(super) entries: Vec<Entry>,
     prefixes: Vec<Option<String>>,
 }
 impl Catalog {
@@ -38,20 +49,21 @@ impl Catalog {
         if !visible_only {
             require_full_read(&grants)?;
         }
-        let prefixes = if grants.iter().any(|s| s.prefix.is_none()) {
-            vec![None]
-        } else {
-            let mut allowed: BTreeSet<_> = grants.into_iter().filter_map(|s| s.prefix).collect();
-            let all = allowed.clone();
-            allowed.retain(|p| !all.iter().any(|a| a != p && prefix_has(a, p)));
-            allowed.into_iter().map(Some).collect()
-        };
+        let prefixes = read_prefixes(grants);
         let endpoint = RetryingEndpoint::new(client, RetryPolicy::default());
         let mut entries = Vec::new();
         for prefix in &prefixes {
             entries.extend(endpoint.files_under(prefix.as_deref())?);
         }
         Ok(Self { entries, prefixes })
+    }
+
+    pub(super) fn can_read(&self, path: &str, subtree: bool) -> bool {
+        self.prefixes.iter().any(|scope| {
+            scope
+                .as_deref()
+                .is_none_or(|p| prefix_has(p, path) || (subtree && prefix_has(path, p)))
+        })
     }
 
     pub(super) fn skeleton(&self) -> ClientResult<Vec<Snapshot>> {
@@ -112,38 +124,20 @@ impl Catalog {
         let indexed_before = self.indexed(client)?;
         let max_bytes = retry.run(|| client.capabilities())?.limits.max_text_bytes as i64;
         let mut found = BTreeSet::new();
-        // YAML can fold a destination across lines without spelling its complete name.
-        let mut needles = BTreeSet::from([String::from("links")]);
-        // A Markdown body needs a raw spelling of the target, an escaped spelling,
-        // or a link whose relative path points back to an ancestor. The broad
-        // bracket filter costs one paged scan when a folder has many targets.
-        if targets.len() <= 8 {
-            for &path in targets {
-                let mut cursor = None;
-                loop {
-                    let page = retry.run(|| client.links(path, true, cursor.as_deref()))?;
-                    found.extend(page.items.into_iter().map(|r| r.source));
-                    cursor = page.next_cursor;
-                    if cursor.is_none() {
-                        break;
-                    }
+        let queries = brains_sdk::planner::candidate_queries(targets, mentions);
+        for path in &queries.backlinks {
+            let mut cursor = None;
+            loop {
+                let page = retry.run(|| client.links(path, true, cursor.as_deref()))?;
+                found.extend(page.items.into_iter().map(|r| r.source));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
                 }
-                let filename = path.rsplit('/').next().unwrap_or(path);
-                let stem = brains_format::markdown::reference_stem(filename);
-                needles.insert(if stem.is_empty() { filename } else { stem }.to_string());
-            }
-            needles.extend(["%", "&", "\\"].map(str::to_owned));
-        } else {
-            needles.extend(["]", "\\"].map(str::to_owned));
-        }
-        for &path in mentions {
-            let path = path.trim_end_matches('/');
-            if !path.is_empty() {
-                needles.insert(path.into());
             }
         }
         for prefix in &self.prefixes {
-            for needle in &needles {
+            for needle in &queries.literals {
                 let mut q = SearchQuery {
                     q: needle.clone(),
                     prefix: prefix.clone(),

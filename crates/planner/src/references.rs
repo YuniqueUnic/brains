@@ -204,3 +204,37 @@ impl Plan {
         Ok(dependencies)
     }
 }
+
+/// Backlinks select indexed relationships. Literal searches cover short names, encoded
+/// destinations, folded YAML, ancestor links and report-only mentions.
+#[derive(serde::Serialize)]
+pub struct CandidateQueries {
+    pub backlinks: Vec<String>,
+    pub literals: std::collections::BTreeSet<String>,
+}
+pub fn candidate_queries(targets: &[&str], mentions: &[&str]) -> CandidateQueries {
+    let mut literals = std::collections::BTreeSet::from(["links".to_owned()]);
+    let mut backlinks = Vec::new();
+    if targets.len() <= 8 {
+        for &path in targets {
+            backlinks.push(path.to_owned());
+            let file = path.rsplit('/').next().unwrap_or(path);
+            let stem = brains_format::markdown::reference_stem(file);
+            literals.insert(if stem.is_empty() { file } else { stem }.to_owned());
+        }
+        literals.extend(["%", "&", "\\"].map(str::to_owned));
+    } else {
+        literals.extend(["]", "\\"].map(str::to_owned));
+    }
+    literals.extend(
+        mentions
+            .iter()
+            .map(|p| p.trim_end_matches('/'))
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned),
+    );
+    CandidateQueries {
+        backlinks,
+        literals,
+    }
+}

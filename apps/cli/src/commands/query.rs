@@ -179,29 +179,44 @@ pub(crate) fn search(
 
 pub(crate) fn links(
     client: &dyn Library,
-    path: &str,
+    path: Option<&str>,
+    prefix: Option<&str>,
     backlinks: bool,
     json: bool,
 ) -> ClientResult<i32> {
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = client.links(path, backlinks, cursor.as_deref())?;
-        for item in &page.items {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string(item)
-                        .map_err(|e| ClientError::transport(e.to_string()))?
-                );
-            } else if backlinks {
-                println!("{}\t{}", item.source, item.kind);
-            } else {
-                println!("{}\t{}", item.target, item.kind);
-            }
+    use brains_client::refactor::{self, LinkSelection};
+    let selection = match (path, prefix, backlinks) {
+        (Some(p), None, true) => LinkSelection::Backlinks(p),
+        (Some(p), None, false) => LinkSelection::Outbound(p),
+        (None, Some(p), true) => LinkSelection::BacklinksUnder(p),
+        _ => {
+            return Err(brains_domain::DomainError::InvalidArgument(
+                "supply a path or --backlinks --prefix DIR".into(),
+            )
+            .into());
         }
-        match page.next_cursor.clone() {
-            Some(next) => cursor = Some(next),
-            None => break,
+    };
+    for row in refactor::links(client, selection)? {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string(&row).map_err(|e| ClientError::transport(e.to_string()))?
+            );
+        } else {
+            let path = if backlinks { &row.source } else { &row.target };
+            print!("{path}\t{}", row.kind);
+            if prefix.is_some() {
+                print!("\t{}", row.target);
+            }
+            for anchor in row.fragments {
+                let state = if anchor.valid == Some(false) {
+                    " (missing heading)"
+                } else {
+                    ""
+                };
+                print!("\t#{}{state}", anchor.fragment);
+            }
+            println!();
         }
     }
     Ok(0)

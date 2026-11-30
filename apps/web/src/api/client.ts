@@ -75,6 +75,8 @@ export interface RevisionDto {
     media_type: string;
     executable: boolean;
   };
+  operation_id?: string;
+  copied_from?: { path: string; revision: string };
   restores_revision?: string;
   commit_state?: "reachable" | "unknown";
 }
@@ -144,7 +146,7 @@ export class ApiError extends Error {
   }
 }
 
-function randomOperationId(): string {
+export function randomOperationId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -269,7 +271,7 @@ export function isTextMedia(mediaType?: string): boolean {
 }
 
 const httpApi = {
-  getCapabilities(): Promise<Pick<brains.Capabilities, "features">> {
+  getCapabilities(): Promise<Pick<brains.Capabilities, "features" | "vault" | "limits">> {
     return request("/capabilities", {});
   },
   convertDocument(path: string, to?: string): Promise<brains.ConversionResult> {
@@ -397,11 +399,14 @@ const httpApi = {
     body: string,
     precondition: Precondition,
     operationId: string = randomOperationId(),
+    mediaType = "text/markdown; charset=utf-8",
+    executable?: boolean,
   ): Promise<MutationResult> {
     const headers: Record<string, string> = {
-      "Content-Type": "text/markdown; charset=utf-8",
+      "Content-Type": mediaType,
       "X-Operation-ID": operationId,
     };
+    if (executable !== undefined) headers["X-Executable"] = String(executable);
     if (precondition.mode === "create") {
       headers["If-None-Match"] = "*";
     } else {
@@ -471,10 +476,15 @@ const httpApi = {
     });
   },
 
-  async history(path: string, cursor?: string | null, signal?: AbortSignal): Promise<HistoryPage> {
-    const params = new URLSearchParams({ path });
+  async history(path: string, cursor?: string | null, signal?: AbortSignal, limit = 20): Promise<HistoryPage> {
+    const params = new URLSearchParams({ path, limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
     return request<HistoryPage>(`/revisions?${params}`, { signal });
+  },
+
+  async readRevisionMeta(path: string, revision: string, signal?: AbortSignal): Promise<RevisionDto> {
+    const params = new URLSearchParams({ path, revision, format: "meta" });
+    return request<RevisionDto>(`/revision?${params}`, { signal });
   },
 
   async readRevisionText(path: string, revision: string): Promise<string> {
@@ -528,10 +538,10 @@ const httpApi = {
 
   async links(
     path: string,
-    direction: "outbound" | "backlinks",
-  ): Promise<{ items: LinkItem[] }> {
+    direction: "outbound" | "backlinks", cursor?: string | null,
+  ): Promise<{ items: LinkItem[]; next_cursor?: string | null }> {
     return request(
-      `/links?path=${encodeURIComponent(path)}&direction=${direction}`,
+      `/links?path=${encodeURIComponent(path)}&direction=${direction}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`,
       {},
     );
   },
@@ -559,6 +569,7 @@ const httpApi = {
     source: string,
     target: string,
     expectedSourceRevision: string,
+    operationId = randomOperationId(),
   ): Promise<TransferResult> {
     return request<TransferResult>("/move", {
       method: "POST",
@@ -567,7 +578,7 @@ const httpApi = {
         source,
         target,
         expected_source_revision: expectedSourceRevision,
-        operation_id: randomOperationId(),
+        operation_id: operationId,
       }),
     });
   },

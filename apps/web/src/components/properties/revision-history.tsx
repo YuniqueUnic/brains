@@ -1,7 +1,8 @@
 import { ArchiveRestore, ChevronRight, Eye, History } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, type RevisionDto } from "../../api/client";
+import type { RevisionDto } from "../../api/client";
+import { followedHistory, type HistoryCursor } from "../../api/history";
 import { formatDateTime } from "../../lib/format";
 import type { MarkdownContext } from "../markdown/markdown-content";
 import { Button } from "../ui/button";
@@ -11,7 +12,8 @@ import { revisionPreviewFor } from "./preview";
 
 type HistoryState = {
   items: RevisionDto[];
-  cursor: string | null;
+  cursor: HistoryCursor | null;
+  error?: string;
   status: "idle" | "loading" | "ready" | "error";
 };
 
@@ -28,22 +30,23 @@ export function RevisionHistory({ path, revision, context, onView, onRestore }: 
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState<HistoryState>({ items: [], cursor: null, status: "idle" });
   const controllerRef = useRef<AbortController | null>(null);
-  const loadPage = useCallback(async (cursor: string | null, controller: AbortController) => {
+  const loadPage = useCallback(async (cursor: HistoryCursor | null, controller: AbortController) => {
     setPage(previous => ({
       items: cursor ? previous.items : [],
       cursor,
       status: "loading",
     }));
     try {
-      const result = await api.history(path, cursor, controller.signal);
+      const result = await followedHistory(path, cursor, controller.signal);
       if (controller.signal.aborted) return;
       setPage(previous => ({
         items: cursor ? [...previous.items, ...result.items] : result.items,
-        cursor: result.next_cursor,
-        status: "ready",
+        cursor: result.cursor,
+        status: result.error ? "error" : "ready",
+        error: result.error,
       }));
-    } catch {
-      if (!controller.signal.aborted) setPage(previous => ({ ...previous, status: "error" }));
+    } catch (error) {
+      if (!controller.signal.aborted) setPage(previous => ({ ...previous, status: "error", error: String(error) }));
     }
   }, [path]);
 
@@ -84,7 +87,8 @@ export function RevisionHistory({ path, revision, context, onView, onRestore }: 
               </li>
             ))}
             {page.items.map(item => (
-              <li key={item.revision} className="flex items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-muted/70">
+              <li key={item.path + item.revision} data-revision-path={item.path} className="flex items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-muted/70">
+                {item.path !== path && <span className="max-w-28 truncate text-muted-foreground" title={item.path}>{item.path}</span>}
                 {item.revision === revision || item.action === "trash" ? (
                   <>
                     <span className="shrink-0 font-mono text-meta text-muted-foreground">gen {item.generation}</span>
@@ -96,8 +100,8 @@ export function RevisionHistory({ path, revision, context, onView, onRestore }: 
                   </>
                 ) : (
                   <HoverPreview
-                    context={{ ...context, path }}
-                    load={() => revisionPreviewFor(path, item.revision, item.content?.media_type)}
+                    context={{ ...context, path: item.path }}
+                    load={() => revisionPreviewFor(item.path, item.revision, item.content?.media_type)}
                     trigger={
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <span className="shrink-0 font-mono text-meta text-muted-foreground">gen {item.generation}</span>
@@ -113,13 +117,13 @@ export function RevisionHistory({ path, revision, context, onView, onRestore }: 
                           >
                             <Eye className="size-3 stroke-[1.5]" />{t("viewRevision")}
                           </button>
-                          <button
+                          {item.path === path && <button
                             data-testid={`restore-revision-gen-${item.generation}`}
                             onClick={() => onRestore(item)}
                             className="hit inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-meta-sm text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-2 focus-visible:outline-ring/70"
                           >
                             <ArchiveRestore className="size-3 stroke-[1.5]" />{t("restoreRevision")}
-                          </button>
+                          </button>}
                         </span>
                       </div>
                     }
@@ -127,7 +131,7 @@ export function RevisionHistory({ path, revision, context, onView, onRestore }: 
                 )}
               </li>
             ))}
-            {page.status === "error" && <li className="px-1.5 text-meta text-muted-foreground">{t("loadFailed")}</li>}
+            {page.status === "error" && <li className="px-1.5 text-meta text-muted-foreground">{page.error ?? t("loadFailed")}</li>}
             {page.status === "ready" && page.items.length === 0 && <li className="px-1.5 text-meta text-muted-foreground">{t("noHistory")}</li>}
           </ul>
           {(page.cursor || page.status === "error") && (
