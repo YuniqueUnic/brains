@@ -2,6 +2,8 @@
 //! link extraction. Parsers never rewrite the original bytes; all limits are
 //! explicit and reported as warnings, never silently truncated.
 
+mod check_rule;
+pub use check_rule::CheckRule;
 pub mod companion;
 pub mod frontmatter;
 pub mod markdown;
@@ -17,8 +19,9 @@ use brains_domain::{DomainError, VaultPath};
 pub fn parse_document(path: &VaultPath, text: &str) -> Result<ParsedDocument, DomainError> {
     let (yaml, body) = split_frontmatter(text);
     let frontmatter = yaml.map(frontmatter::parse).unwrap_or_default();
-    let links = extract_links(path, body);
-    let title = extract_title(frontmatter.title.as_deref(), body);
+    let document = markdown::Markdown::parse(body);
+    let links = document.links(path);
+    let title = document.title(frontmatter.title.as_deref());
     Ok(ParsedDocument {
         frontmatter,
         title,

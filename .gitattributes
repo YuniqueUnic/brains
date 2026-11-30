@@ -1,0 +1,3 @@
+# Seed recognition uses hashes of the exact bytes embedded in the binary.
+crates/application/template-notes/**/*.md text eol=lf
+tests/fixtures/seed/*.md text eol=lf

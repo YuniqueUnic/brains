@@ -64,7 +64,7 @@ bsx --profile laptop sync --remote-profile cloud verify
 
 ## 3. 再加一个本机服务器
 
-本机服务器与公网服务器没有特殊区别。让它使用独立目录，例如 `~/.brains/home-server`，监听 `127.0.0.1:45800`。登记后同步即可：
+本机服务器与公网服务器没有特殊区别。让它使用独立目录，例如 `~/.brains/home-server`，监听 `127.0.0.1:45800`。首次同步到这个新目录时，用 `--no-seed` 启动服务器，让已有库提供首页。两个独立播种的库各有模式专属首页，首次同步时应先用 `--dry-run` 核对差异，再用 `sync resolve README.md --keep local|remote` 明确选择要保留的内容。登记后运行：
 
 ```bash
 bsx profile add home --url http://127.0.0.1:45800
@@ -84,7 +84,7 @@ BRAINS_TOKEN="$HOME_SERVER_TOKEN" brains-server \
   --bind 127.0.0.1 --port 45800 --no-seed --web-dist /path/to/web/dist
 ```
 
-这种方式不需要搬数据。**同一个数据目录一次只能由一个进程直接打开**：服务器运行期间，bsx 用 home 这个 remote profile 访问；laptop 直接打开会明确报“目录正在使用”，退出码为 6。停止服务器后 laptop 恢复可用。目录锁也覆盖该目录下的不同 vault。要同时使用离线库和 Web，请用两个独立目录，通过 sync 协作，不要删除 `.brains.lock` 绕过锁。
+这种方式不需要搬数据。经服务器 profile 运行 `bsx seed --refresh` 可补上 `docs/http-api.md`。同一个库会保留现有模式的首页，可自行在首页加入该参考链接。**同一个数据目录一次只能由一个进程直接打开**：服务器运行期间，bsx 用 home 这个 remote profile 访问；laptop 直接打开会明确报“目录正在使用”，退出码为 6。停止服务器后 laptop 恢复可用。目录锁也覆盖该目录下的不同 vault。要同时使用离线库和 Web，请用两个独立目录，通过 sync 协作，不要删除 `.brains.lock` 绕过锁。
 
 升级到这版时，应先停止尚未实现目录锁的旧服务器，再启动新版；新锁无法约束仍运行的旧二进制。
 

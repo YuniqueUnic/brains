@@ -3,7 +3,7 @@
 use super::print_pretty;
 use crate::cli::ProfileCommand;
 use crate::config::{Config, Profile};
-use brains_client::{ClientError, ClientResult, Library, Precondition};
+use brains_client::{ClientError, ClientResult, Library};
 
 pub(crate) fn capabilities(client: &dyn Library, json: bool) -> ClientResult<i32> {
     let caps = client.capabilities()?;
@@ -233,52 +233,35 @@ pub(crate) fn index_scope(
     Ok(0)
 }
 
-/// Push the built-in template notes into the target vault: existing paths are
-/// skipped, missing ones are created. Idempotent — rerun anytime. `--refresh`
-/// replaces existing live template paths whose content differs (CAS-guarded,
-/// so a concurrent edit fails instead of being overwritten); trashed paths
-/// stay trashed.
-pub(crate) fn seed_template(client: &dyn Library, refresh: bool) -> ClientResult<i32> {
-    use sha2::{Digest, Sha256};
+/// Print progress as each path completes so an interrupted run is auditable.
+pub(crate) fn seed_template(
+    client: &dyn Library,
+    profile: &Profile,
+    policy: brains_client::seed::SeedPolicy,
+) -> ClientResult<i32> {
+    use brains_application::seed::SeedMode;
+    use brains_client::seed::SeedOutcome;
 
-    let mut written = 0usize;
-    let mut refreshed = 0usize;
-    let mut skipped = 0usize;
-    for (path, body) in brains_application::seed::template_notes() {
-        let digest = hex::encode(Sha256::digest(body.as_bytes()));
-        match client.get_meta(path) {
-            Ok(entry) => {
-                if !refresh || entry.state != "live" || entry.sha256.as_deref() == Some(&digest) {
-                    skipped += 1;
-                    continue;
-                }
-                client.put_content(
-                    path,
-                    body.as_bytes(),
-                    "text/markdown",
-                    None,
-                    Precondition::IfRevision(entry.revision.clone()),
-                    None,
-                )?;
-                refreshed += 1;
-                println!("refreshed {path}");
-            }
-            Err(ClientError { status: 410, .. }) => skipped += 1,
-            Err(error) if error.status == 404 => {
-                client.put_content(
-                    path,
-                    body.as_bytes(),
-                    "text/markdown",
-                    None,
-                    Precondition::Create,
-                    None,
-                )?;
-                written += 1;
-                println!("seeded {path}");
-            }
-            Err(error) => return Err(error),
+    let mode = match profile {
+        Profile::Local { .. } => SeedMode::Local,
+        Profile::Remote { .. } => SeedMode::Server,
+    };
+    let (mut written, mut refreshed, mut skipped) = (0, 0, 0);
+    brains_client::seed::seed(client, mode, policy, |path, outcome| match outcome {
+        SeedOutcome::Created => {
+            written += 1;
+            println!("seeded {path}");
         }
-    }
+        SeedOutcome::Refreshed => {
+            refreshed += 1;
+            println!("refreshed {path}");
+        }
+        SeedOutcome::KeptEdited => {
+            skipped += 1;
+            println!("kept (edited by you) {path}");
+        }
+        SeedOutcome::Present => skipped += 1,
+    })?;
     println!("done: {written} seeded, {refreshed} refreshed, {skipped} already present.");
     Ok(0)
 }
@@ -349,6 +332,7 @@ pub(crate) fn init(
         "initialized {} (local profile `{name}`, now active)",
         data_dir.display()
     );
+    println!("Add starter guides with `bsx --profile {name} seed`.");
     println!(
         "Import documents with `bsx --profile {name} import <directory>`; no server or token required."
     );

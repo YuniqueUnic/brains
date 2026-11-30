@@ -5,11 +5,11 @@
 use brains_domain::{FileKind, Revision, VaultPath, detect_kind};
 use brains_ports::{FileProjection, PARSER_VERSION};
 
-use brains_format::{extract_links, extract_title, split_frontmatter};
+use brains_format::{markdown::Markdown, split_frontmatter};
 use serde_json::Value;
 
 pub fn build_projection(
-    vault: &str,
+    _vault: &str,
     revision: &Revision,
     content: Option<&[u8]>,
     deleted: bool,
@@ -63,7 +63,8 @@ pub fn build_projection(
     let fm = yaml
         .map(brains_format::frontmatter::parse)
         .unwrap_or_default();
-    projection.title = extract_title(fm.title.as_deref(), body).unwrap_or_default();
+    let document = Markdown::parse(body);
+    projection.title = document.title(fm.title.as_deref()).unwrap_or_default();
     projection.meta_json =
         serde_json::to_string(&meta_json(&fm)).expect("meta projection serializes");
     // Projections contain relationships, not every occurrence in the document.
@@ -72,7 +73,8 @@ pub fn build_projection(
     tags.sort_unstable();
     tags.dedup();
     projection.tags_json = serde_json::to_string(&tags).expect("string list serializes");
-    let mut links: Vec<_> = extract_links(&path, body)
+    let mut links: Vec<_> = document
+        .links(&path)
         .into_iter()
         .map(|link| (link.target, link.kind.as_str()))
         .collect();
@@ -89,7 +91,6 @@ pub fn build_projection(
         .collect();
     projection.links_json = serde_json::to_string(&links).expect("link records serialize");
     projection.body = text.to_owned();
-    let _ = vault; // vault is part of the blob key, not the index row
     projection
 }
 

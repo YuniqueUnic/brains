@@ -230,11 +230,9 @@ enum Command {
         #[arg(long)]
         if_revision: Option<String>,
     },
-    /// Push the built-in template notes into the target vault (existing files
-    /// are skipped). Useful for cloud instances deployed without content.
+    /// Add starter guides for this local or server profile. Existing paths are preserved.
     Seed {
-        /// Overwrite existing template paths whose content differs from the
-        /// built-in templates (local edits to those paths are replaced).
+        /// Update unchanged guides from earlier releases. Report and preserve edited paths.
         #[arg(long)]
         refresh: bool,
     },
@@ -364,7 +362,7 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 pub(crate) enum CheckpointCommand {
-    /// Print the checkpoint body and its current revision.
+    /// Print the checkpoint body and its current revision. A new scope has empty output.
     Show {
         /// Scope directory; empty means the vault root checkpoint.
         #[arg(default_value = "")]
@@ -659,7 +657,15 @@ pub(crate) fn run() -> i32 {
             prefix,
             if_revision,
         } => commands::system::index_scope(client, &prefix, if_revision.as_deref()),
-        Command::Seed { refresh } => commands::system::seed_template(client, refresh),
+        Command::Seed { refresh } => {
+            use brains_client::seed::SeedPolicy;
+            let policy = if refresh {
+                SeedPolicy::RefreshShipped
+            } else {
+                SeedPolicy::CreateMissing
+            };
+            commands::system::seed_template(client, &connection, policy)
+        }
         Command::Export {
             output,
             format,

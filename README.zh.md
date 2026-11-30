@@ -27,7 +27,7 @@ Web 界面内置 **暗色 / 亮色 / 跟随系统** 三档主题与 **命名空�
 
 ## 核心性质
 
-- **开箱即有内容，不是空白屏。** 原生服务器首次启动空库自动播种五篇模板笔记——欢迎页、使用规则、**AI 协作守则**、**自包含记忆写作**与收件箱，人和 agent 都从可用的约定开始（纯本地 bsx 和云端实例用 `bsx seed`）。
+- **入门指南。** 本地运行 `bsx seed` 可获得目录首页、三篇使用指南和收件箱。原生服务器首次启动空库会自动添加这些指南和一篇 HTTP 参考，云端 profile 运行 `bsx seed` 可得到同一套服务端指南。
 - **对 AI 天然友好。** [docs/ai-integration.md](docs/ai-integration.md) 是面向机器的 API 参考（端点、CAS 礼仪、错误模型），`llms.txt` 为爬虫/agent 提供项目索引，且每个库内部自带精简守则（`docs/ai-guide.md`）。
 
 - **不可变修订 + 唯一原子提交点。** 每次保存写入内容寻址的 blob 与修订记录，再以 CAS（compare-and-swap）原子替换该路径的 HEAD。两个客户端基于同一版本并发保存：恰好一个成功，另一个收到携带当前版本的 `412`——不存在静默覆盖。
@@ -67,13 +67,13 @@ bsx search "关键词" --mode hybrid
 | 命令 | 作用 |
 |---|---|
 | `bsx search --mode hybrid` | 字面 + FTS 加权倒数排名融合；逐命中检索溯源；语义检索槽位已预留（尚未接入任何 provider，如实报告） |
-| `bsx ls --status draft --type Decision --stale` | 基于索引投影的生命周期/信任过滤（`status`、`type`、`trust`、`stale_after`） |
+| `bsx ls --source index --status draft --type Decision --stale` | 基于索引投影的生命周期/信任过滤（`status`、`type`、`trust`、`stale_after`） |
 | `bsx check` | 质量报告：过期笔记、未确认的 agent 结论、断链、脚注缺口（`--okf` 为 OKF v0.2 一致性检查） |
 | `bsx checkpoint show/update <scope>` | 按 scope 的连续性检查点笔记，CAS 写入 |
 | `bsx convert <attachment>` | PDF/DOCX/XLSX/PPTX/HTML/CSV/TXT → Markdown 伴随笔记（离线内嵌转换器） |
 | `bsx import-url <url> <path>` | 网页 → Markdown，严格抓取阶梯（SSRF 防护、robots 遵循） |
 | `bsx checkout/status/pull/push` | 受跟踪工作副本，三方合并与冲突上报 |
-| `bsx seed --refresh` | 向老库补种模板笔记（内容比对、CAS 保护） |
+| `bsx seed --refresh` | 按历史模板指纹升级旧指南，保留并列出用户编辑过的路径 |
 | `bsx update` | 从 GitHub Release 自升级（SHA-256 校验、原子替换） |
 
 需要 Web 或多人协作时，再启动服务器并添加 `remote` profile。服务器在本机还是公网，用法相同：

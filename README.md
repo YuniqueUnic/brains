@@ -27,7 +27,7 @@ Try the [browser demo](https://YuniqueUnic.github.io/brains/). No account or ser
 
 ## Core properties
 
-- **Ships with content, not a blank screen.** First boot on an empty vault seeds five template notes — a welcome page, the usage guide, an **AI collaboration guide**, a **self-contained memory-writing guide** and an inbox — so humans and agents start from working conventions (cloud instances: `bsx seed`).
+- **Ships with content, not a blank screen.** Run `bsx seed` in a local library for an editable index, three working guides and an inbox. Native server first boot also adds an HTTP guide. A cloud profile gets the same server guides with `bsx seed`.
 - **AI-friendly by construction.** [docs/ai-integration.md](docs/ai-integration.md) is a machine-first API reference (endpoints, CAS etiquette, error model), `llms.txt` indexes the project for crawlers/agents, and every vault carries the condensed etiquette inside itself (`docs/ai-guide.md`).
 
 - **Immutable revisions + one atomic commit point.** Every save writes a content-addressed blob and a revision record, then swaps the per-path HEAD with a compare-and-swap. Two writers racing on the same base: exactly one commits, the loser gets `412` with the current revision — never a silent overwrite.
@@ -70,13 +70,13 @@ What a shipped `bsx` can do (full matrix in [docs/capabilities.md](docs/capabili
 | Command | What it does |
 |---|---|
 | `bsx search --mode hybrid` | natural-language rank fusion over literal + FTS and a configured Worker semantic provider; source revisions, provenance and incomplete coverage are explicit |
-| `bsx ls --status draft --type Decision --stale` | lifecycle/trust filters over the indexed projection (`status`, `type`, `trust`, `stale_after`) |
+| `bsx ls --source index --status draft --type Decision --stale` | lifecycle/trust filters over the indexed projection (`status`, `type`, `trust`, `stale_after`) |
 | `bsx check` | quality report: stale notes, unconfirmed agent claims, broken links, footnote gaps (`--okf` for OKF v0.2 conformance) |
 | `bsx checkpoint show/update <scope>` | per-scope continuity note with CAS rules |
 | `bsx convert <attachment>` | PDF/DOCX/XLSX/PPTX/HTML/CSV/TXT → Markdown companion note (offline, embedded converter) |
 | `bsx import-url <url> <path>` | web page → Markdown through a strict fetch ladder (SSRF-guarded, robots-aware) |
 | `bsx checkout/status/pull/push` | tracked working copy with three-way merges and conflict reporting |
-| `bsx seed --refresh` | re-seed template notes into older vaults (content-diffed, CAS-guarded) |
+| `bsx seed --refresh` | update previously shipped guides using revision checks and report user-edited paths |
 | `bsx update` | self-upgrade from GitHub releases (SHA-256 verified, atomic replace) |
 
 Add a `remote` profile when you want a Web UI or shared server. Loopback and

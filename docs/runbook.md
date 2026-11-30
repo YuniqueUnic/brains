@@ -119,7 +119,7 @@ bsx --profile home sync --remote-profile cloud resolve 'docs/guide.md' --merged-
 
 ## 模板内容（首启播种）
 
-- **本地**：`brains-server` 启动时若 vault 完全为空（无任何 HEAD，含墓碑），自动写入 5 篇模板笔记：`README.md`、`docs/brains-guide.md`（使用规则）、`docs/ai-guide.md`（AI 协作守则）、`docs/memory-writing.md`（自包含记忆写法）、`inbox/README.md`。有任何内容即跳过，绝不覆盖。
+- **本地**：`brains-server` 启动时若 vault 完全为空（无任何 HEAD，含墓碑），自动写入 6 篇模板笔记：`README.md`、`docs/brains-guide.md`（使用规则）、`docs/ai-guide.md`（AI 协作守则）、`docs/memory-writing.md`（自包含记忆写法）、`docs/http-api.md`（服务端参考）、`inbox/README.md`。有任何内容即跳过，绝不覆盖。
 - **新建独立云库**：Worker 不自动播种；明确要新库模板时运行 `bsx --profile <cloud> seed`，已有路径和墓碑都会跳过。**用于完整历史迁移的目标保持空库**，先执行 archive restore，不能先 seed、sync 或工作树 import。native 迁移目标用 `--no-seed`。
 
 ## GitHub 自动 Release / 部署清单（真实运行所需）

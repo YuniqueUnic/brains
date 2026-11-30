@@ -11,8 +11,29 @@ pub(crate) fn show(client: &dyn Library, scope: &str) -> ClientResult<i32> {
         message: e.to_string(),
         current_revision: None,
     })?;
-    let meta = client.get_meta(path.as_str())?;
-    let (bytes, _) = client.get_raw(path.as_str())?;
+    // The store listing reads HEAD alone. This distinguishes a new scope from
+    // a live checkpoint whose revision or blob cannot be read.
+    let heads = client.list_files(&brains_application::listing::ListQuery {
+        prefix: Some(path.as_str().to_owned()),
+        limit: 1,
+        include_deleted: true,
+        ..Default::default()
+    })?;
+    let Some(meta) = heads
+        .items
+        .into_iter()
+        .find(|entry| entry.path == path.as_str())
+    else {
+        return Ok(0);
+    };
+    if meta.state == brains_domain::HeadState::Trashed.as_str() {
+        return Err(brains_domain::DomainError::Trashed {
+            path: meta.path,
+            revision: meta.revision,
+        }
+        .into());
+    }
+    let bytes = client.revision_raw(path.as_str(), &meta.revision)?;
     let body = String::from_utf8_lossy(&bytes);
     println!("{body}");
     eprintln!(

@@ -11,7 +11,8 @@ use brains_domain::{DomainResult, FileKind};
 // Version 3 reads standard YAML scalars and sequences for frontmatter tags.
 // Version 4 adds root-relative link targets and the lifecycle/trust/provenance
 // projection (`meta_json`).
-pub const PARSER_VERSION: i64 = 4;
+// Version 5 uses CommonMark spans for headings, links and code blocks.
+pub const PARSER_VERSION: i64 = 5;
 
 /// One searchable projection derived from a verified, committed revision.
 #[derive(Clone, Debug)]
