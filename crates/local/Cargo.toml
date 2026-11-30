@@ -14,3 +14,8 @@ brains-adapter-turso.workspace = true
 brains-application.workspace = true
 brains-domain.workspace = true
 futures.workspace = true
+brains-ports.workspace = true
+turso.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }

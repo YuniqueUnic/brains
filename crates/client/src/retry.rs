@@ -136,6 +136,7 @@ impl Attempt {
                     entry: (**entry).clone(),
                     operation_id: operation.to_owned(),
                     index_state: IndexState::Ready.as_str().into(),
+                    semantic_state: None,
                 }))
             }
             Self::Fresh | Self::MaybeCommitted => Ok(None),

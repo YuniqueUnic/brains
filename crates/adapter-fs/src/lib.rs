@@ -39,6 +39,7 @@ pub struct FsStore {
     vault: String,
     // Every adapter clone keeps the process ownership alive.
     _ownership: std::sync::Arc<std::fs::File>,
+    head_changes: std::sync::Arc<std::sync::RwLock<()>>,
 }
 
 pub fn validate_vault_name(vault: &str) -> DomainResult<()> {
@@ -64,6 +65,7 @@ impl FsStore {
             vault_dir: base.join("vaults").join(vault),
             vault: vault.to_owned(),
             _ownership: Self::acquire(base, false)?,
+            head_changes: Default::default(),
         };
         let format = read_json_file(&store.vault_dir.join("format.json"))
             .map_err(|e| DomainError::StorageUnavailable(format!("store open failed: {e}")))?;
@@ -85,6 +87,7 @@ impl FsStore {
             vault_dir: base.join("vaults").join(vault),
             vault: vault.to_owned(),
             _ownership: Self::acquire(base, true)?,
+            head_changes: Default::default(),
         };
         for dir in [
             store.heads_dir(),
@@ -208,7 +211,7 @@ pub(crate) fn read_json_file(path: &Path) -> DomainResult<serde_json::Value> {
 
 /// Write bytes to a sibling temp file, fsync, then atomically replace
 /// `target` (design §9.3 steps 3–4).
-pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> DomainResult<()> {
+pub fn atomic_write(target: &Path, bytes: &[u8]) -> DomainResult<()> {
     use std::io::Write;
     let dir = target
         .parent()

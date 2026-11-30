@@ -393,6 +393,7 @@ pub(crate) fn remove(
         usage("trash requires the reviewed --if-revision; --dry-run prints the current revision")
     })?;
     let result = client.delete(path, &expected, None)?;
+    super::files::report_semantic(&result);
     if json {
         #[derive(serde::Serialize)]
         struct Deleted<'a> {

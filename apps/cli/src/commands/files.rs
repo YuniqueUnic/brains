@@ -94,6 +94,15 @@ pub(crate) fn stat(client: &dyn Library, path: &str, json: bool) -> ClientResult
     Ok(0)
 }
 
+pub(super) fn report_semantic(result: &brains_api_types::MutationResult) {
+    if result.semantic_state.as_deref() == Some("blocked") {
+        eprintln!(
+            "bsx: saved revision {}, semantic indexing is blocked; see capabilities and reindex",
+            result.entry.revision
+        );
+    }
+}
+
 pub(crate) fn put(
     client: &dyn Library,
     path: &str,
@@ -148,6 +157,7 @@ pub(crate) fn put(
         precondition,
         operation_id.as_deref(),
     )?;
+    report_semantic(&result);
     println!(
         "{} gen={} rev={}",
         if result.entry.generation == 1 {
@@ -218,6 +228,7 @@ pub(crate) fn restore(
     if_current: &str,
 ) -> ClientResult<i32> {
     let result = Library::restore(client, path, revision, if_current, None)?;
+    report_semantic(&result);
     println!(
         "restored gen={} rev={}",
         result.entry.generation, result.entry.revision
@@ -243,6 +254,7 @@ pub(crate) fn patch(
     };
     let result = client.patch(path, if_revision, body, None)?;
     if let Some(committed) = result.committed {
+        report_semantic(&committed);
         println!(
             "patched gen={} rev={}",
             committed.entry.generation, committed.entry.revision

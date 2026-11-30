@@ -132,7 +132,16 @@ pub(crate) fn runtime(runtime: brains_domain::Runtime) -> contract::Runtime {
 pub(crate) fn capabilities(
     state: &SharedState<impl Head, impl Rev, impl Blob, impl Idx>,
 ) -> contract::Capabilities {
-    let caps = &state.capabilities;
+    let dynamic;
+    let caps = if let Some(provider) = &state.vault.semantic {
+        dynamic = state
+            .capabilities
+            .clone()
+            .with_semantic(provider.capability());
+        &dynamic
+    } else {
+        &state.capabilities
+    };
     contract::Capabilities {
         resources: caps
             .resources

@@ -69,7 +69,7 @@ What a shipped `bsx` can do (full matrix in [docs/capabilities.md](docs/capabili
 
 | Command | What it does |
 |---|---|
-| `bsx search --mode hybrid` | natural-language rank fusion over literal + FTS and a configured Worker semantic provider; source revisions, provenance and incomplete coverage are explicit |
+| `bsx search --mode hybrid` | rank fusion over literal, FTS and configured native or Worker semantic retrieval, with per-hit source revisions and coverage |
 | `bsx ls --source index --status draft --type Decision --stale` | lifecycle/trust filters over the indexed projection (`status`, `type`, `trust`, `stale_after`) |
 | `bsx check` | quality report: stale notes, unconfirmed agent claims, broken links, footnote gaps (`--okf` for OKF v0.2 conformance) |
 | `bsx checkpoint show/update <scope>` | per-scope continuity note with CAS rules |
@@ -146,7 +146,7 @@ remote CLI / curl ──/api/v1/*──┐
 
 ## Testing
 
-Rust build profiles are shared at the workspace root: `dev` keeps source locations and incremental compilation; `release` optimizes size with Thin LTO and symbol stripping. The native E2E job runs its feature combinations, CLI workflows and browser scenarios against release binaries. See [build commands and debugging trade-offs](docs/releasing.md#开发与发布构建). Native search runs on Turso with optional Tantivy — see [build features and search semantics](docs/turso.md).
+Rust build profiles are shared at the workspace root: `dev` keeps source locations and incremental compilation; `release` optimizes size with Thin LTO and symbol stripping. The native E2E job runs its feature combinations, CLI workflows and browser scenarios against release binaries. See [build commands and debugging trade-offs](docs/releasing.md#开发与发布构建). Native search uses Turso with optional Tantivy. See [build features and search semantics](docs/turso.md) and [native semantic setup and rebuilds](docs/native-semantic.md).
 
 - **Rust tests** — domain, format, adapters, application business tests (real fs+Turso, injected CAS/index failures), HTTP + CLI contract tests.
 - **Browser E2E (SerenityJS screenplay)** — against a real server and against workerd: login, authoring, CAS conflict + re-conflict, literal/FTS/hybrid search, trash/restore, history restore.

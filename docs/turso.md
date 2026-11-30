@@ -42,11 +42,11 @@ mbx build -p brains-cli -p brains-server --no-default-features --features fts
 
 | 能力 | 已验证范围 | brains 当前边界 |
 |---|---|---|
-| vector | 精确余弦距离计算 | 没有嵌入模型和向量生命周期，不能称为 semantic search；近似向量索引仍属上游路线图 |
+| vector | 精确余弦距离计算 | 原生库可选用独立的模型服务和可重建投影，按修订计算最近分块。[配置与规模实测](native-semantic.md) |
 | 加密 | 测试库创建、正确密钥重开、错钥拒绝 | 只加密索引保护不到正文、历史和归档；需先确定完整库加密与密钥管理方案 |
 | `.tshm` | 子进程写入被已打开的父进程连接读到 | 仅协调数据库 WAL；现有整个目录只有一个所有者，没有开启它的实际消费者 |
 | DBSP | 写入后物化 count 自动更新 | 尚无增量视图或查询订阅的产品消费者，不新增常驻状态或空 feature |
 
-这些能力的部分开关属于运行时 Builder 设置，不是同名 Cargo feature。`semantic` 是正确拼写；它需要明确模型身份、维度、分块、正文 revision、过期向量处理和查询权限。模型下载与缓存应由统一资源管理边界负责，不能在搜索模块另建一套下载逻辑。
+这些能力的部分开关属于运行时 Builder 设置，不是同名 Cargo feature。`semantic` 是正确拼写；它需要明确模型身份、维度、分块、正文 revision、过期向量处理和查询权限。原生运行时按保险库配置访问模型服务。本地推理由用户准备模型并启动服务。
 
 官方依据：[0.8.3 Rust features](https://github.com/tursodatabase/turso/blob/v0.8.3/bindings/rust/Cargo.toml)、[Builder API](https://github.com/tursodatabase/turso/blob/v0.8.3/bindings/rust/src/lib.rs)、[FTS兼容范围](https://github.com/tursodatabase/turso/blob/v0.8.3/COMPAT.md#full-text-search-fts)、[功能与路线图](https://github.com/tursodatabase/turso/blob/v0.8.3/README.md#features-and-roadmap)。Turso这些扩展仍含实验能力，独立探针成功不能替代完整库业务验收。

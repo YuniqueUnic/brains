@@ -213,6 +213,8 @@ pub struct MutationResult {
     #[serde(flatten)]
     pub entry: Entry,
     pub index_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_state: Option<String>,
     pub operation_id: String,
 }
 

@@ -170,7 +170,15 @@ pub(crate) fn login(
 }
 
 pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> ClientResult<i32> {
-    let limit = client.reindex_page_size(limit)?;
+    let caps = client.capabilities()?;
+    let configured_native = matches!(
+        caps.runtime,
+        brains_domain::capabilities::Runtime::LocalRust
+    ) && caps
+        .semantic
+        .as_ref()
+        .is_some_and(|s| s.accepted_inputs.is_some());
+    let limit = caps.limits.reindex_page_size(limit);
     let mut cursor: Option<String> = None;
     let mut processed = 0i64;
     let mut failed = 0usize;
@@ -192,7 +200,31 @@ pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> Cl
         break;
     }
     println!("reindexed {processed} files, {failed} failures");
-    Ok(if failed == 0 { 0 } else { 7 })
+    let mut target_ready = true;
+    if configured_native && let Some(s) = client.capabilities()?.semantic {
+        let states = client.semantic_states()?;
+        let pending = states.get("target_pending").copied();
+        let phase = ["active", "building", "validating", "failed"]
+            .into_iter()
+            .find(|p| states.contains_key(&format!("target_{p}")))
+            .unwrap_or("unknown");
+        target_ready = phase == "active" && pending == Some(0) && s.unavailable_reason.is_none();
+        match pending {
+            Some(count) => println!("semantic target {phase}, {count} revisions pending"),
+            None => println!("semantic target {phase}"),
+        }
+        match s.unavailable_reason {
+            Some(reason) => println!(
+                "semantic retrieval unavailable for {}: {reason}",
+                s.model_id
+            ),
+            None => println!(
+                "semantic retrieval ready: {} ({} dimensions)",
+                s.model_id, s.dimensions
+            ),
+        }
+    }
+    Ok(if failed == 0 && target_ready { 0 } else { 7 })
 }
 
 pub(crate) fn export(

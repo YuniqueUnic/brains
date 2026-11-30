@@ -403,6 +403,14 @@ class LocalWorkflows(unittest.TestCase):
         for key in ("path", "revision", "generation", "state"):
             self.assertEqual(indexed[key], stored[key])
 
+    def test_given_an_opted_in_vault_when_the_model_changes_or_fails(self):
+        from semantic_workflow import exercise_native_semantic
+        exercise_native_semantic(self.cli, self.root, self.data)
+
+    def test_given_a_write_during_semantic_model_promotion(self):
+        from semantic_workflow import exercise_semantic_promotion_during_write
+        exercise_semantic_promotion_during_write(self.cli, self.root, self.data)
+
     def test_vaults_are_isolated_and_profiles_explicit(self):
         """Given two vaults with the same path, indexes and profiles keep them separate."""
         cli = self.cli

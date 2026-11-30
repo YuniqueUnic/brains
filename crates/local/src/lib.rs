@@ -1,5 +1,7 @@
 //! Native storage assembly shared by the standalone CLI and HTTP server.
-//! No network listener, authentication registry, or background runtime.
+//! The configured embedding adapter owns its worker; the default vault needs no network runtime.
+mod semantic;
+
 use brains_adapter_fs::{FsBlobStore, FsHeadStore, FsRevisionStore, FsStore};
 use brains_adapter_turso::{INDEX_FILE, OTHER_INDEX_FILE, TursoIndex};
 use brains_application::Vault;
@@ -16,12 +18,19 @@ pub fn owner() -> Principal {
     }
 }
 pub fn open(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    assemble(FsStore::open(base, vault)?)
+    open_configured(FsStore::open(base, vault)?)
 }
 pub fn create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    assemble(FsStore::create(base, vault)?)
+    open_configured(FsStore::create(base, vault)?)
 }
 pub fn open_or_create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
+    let mut local = open_or_create_unmounted(base, vault)?;
+    mount_semantic(&mut local);
+    Ok(local)
+}
+
+/// Servers apply boot-time capability restrictions and seed before mounting an external provider.
+pub fn open_or_create_unmounted(base: &Path, vault: &str) -> DomainResult<LocalVault> {
     brains_adapter_fs::validate_vault_name(vault)?;
     if base
         .join("vaults")
@@ -30,11 +39,23 @@ pub fn open_or_create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
         .try_exists()
         .map_err(storage)?
     {
-        open(base, vault)
+        assemble(FsStore::open(base, vault)?)
     } else {
-        create(base, vault)
+        assemble(FsStore::create(base, vault)?)
     }
 }
+fn open_configured(store: FsStore) -> DomainResult<LocalVault> {
+    let mut local = assemble(store)?;
+    mount_semantic(&mut local);
+    Ok(local)
+}
+
+pub fn mount_semantic(local: &mut LocalVault) {
+    if local.semantic.is_none() {
+        local.semantic = semantic::mount(local.heads.store());
+    }
+}
+
 fn storage(e: std::io::Error) -> DomainError {
     DomainError::StorageUnavailable(e.to_string())
 }

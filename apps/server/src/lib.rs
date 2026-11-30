@@ -55,8 +55,21 @@ pub type SharedState = Arc<LocalState>;
 /// Returns the state, the root plaintext token and whether this boot
 /// created/replaced it.
 pub fn build_state(config: &ServerConfig) -> Result<(SharedState, String, bool), String> {
+    let (mut state, token, new) = unmounted_state(config)?;
+    mount_configured_semantic(&mut state);
+    Ok((state, token, new))
+}
+
+fn mount_configured_semantic(state: &mut SharedState) {
+    let state = Arc::get_mut(state).expect("server state is private before serving");
+    if state.capabilities.semantic.is_some() {
+        brains_local::mount_semantic(&mut state.vault);
+    }
+}
+
+fn unmounted_state(config: &ServerConfig) -> Result<(SharedState, String, bool), String> {
     let limits = Limits::default();
-    let vault = brains_local::open_or_create(&config.data_dir, &config.vault)
+    let vault = brains_local::open_or_create_unmounted(&config.data_dir, &config.vault)
         .map_err(|e| format!("store init failed: {e}"))?;
     let security =
         SecurityStore::open(&config.data_dir).map_err(|e| format!("security init failed: {e}"))?;
@@ -125,7 +138,7 @@ where
         .await
         .map_err(|e| format!("cannot bind {addr}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
-    let (state, plaintext, token_new) = build_state(&config)?;
+    let (mut state, plaintext, token_new) = unmounted_state(&config)?;
     // First boot on a completely empty vault: lay down the template notes so
     // humans and AI agents start from guide content, not a blank screen.
     if config.seed_templates {
@@ -137,6 +150,7 @@ where
             Err(e) => eprintln!("brains-server: template seeding failed (continuing): {e}"),
         }
     }
+    mount_configured_semantic(&mut state);
     // build_router owns the body limit (from limits) and the JSON fallbacks;
     // here we only attach the outer JSON 404 for the no-SPA profile.
     let router = routes::build_router(state);

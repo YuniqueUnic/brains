@@ -17,6 +17,10 @@ impl FsHeadStore {
     pub fn new(store: FsStore) -> Self {
         Self { store }
     }
+
+    pub fn store(&self) -> &FsStore {
+        &self.store
+    }
 }
 
 fn parse_head(value: serde_json::Value) -> DomainResult<Head> {
@@ -74,6 +78,10 @@ impl HeadStore for FsHeadStore {
                 "HEAD path must match the CAS path".into(),
             ));
         }
+        let _change =
+            self.store.head_changes.read().map_err(|_| {
+                DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
+            })?;
         let lock_path = lock_file(&self.store.locks_dir(), path.as_str());
         if let Some(parent) = lock_path.parent() {
             std::fs::create_dir_all(parent)
@@ -99,6 +107,10 @@ impl HeadStore for FsHeadStore {
 
     /// Lock → verify token → remove the file → unlock (mirror of `cas`).
     async fn remove(&self, path: &VaultPath, expected: &ExpectedHead) -> DomainResult<CasOutcome> {
+        let _change =
+            self.store.head_changes.read().map_err(|_| {
+                DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
+            })?;
         let lock_path = lock_file(&self.store.locks_dir(), path.as_str());
         if let Some(parent) = lock_path.parent() {
             std::fs::create_dir_all(parent)
@@ -142,6 +154,30 @@ impl HeadStore for FsHeadStore {
         after: Option<&str>,
         limit: usize,
     ) -> DomainResult<Vec<StoredHead>> {
+        self.list_current(prefix, after, limit)
+    }
+}
+
+impl FsHeadStore {
+    /// Run a short local operation against one complete inventory. HEAD writes
+    /// can proceed concurrently with each other, but cannot change this view.
+    pub fn with_snapshot<T>(
+        &self,
+        action: impl FnOnce(Vec<StoredHead>) -> DomainResult<T>,
+    ) -> DomainResult<T> {
+        let _snapshot =
+            self.store.head_changes.write().map_err(|_| {
+                DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
+            })?;
+        action(self.list_current(None, None, usize::MAX)?)
+    }
+
+    fn list_current(
+        &self,
+        prefix: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> DomainResult<Vec<StoredHead>> {
         let mut logical: Vec<String> = Vec::new();
         collect_head_paths(&self.store.heads_dir(), &mut String::new(), &mut logical)?;
         logical.sort();
@@ -170,9 +206,7 @@ impl HeadStore for FsHeadStore {
         }
         Ok(out)
     }
-}
 
-impl FsHeadStore {
     fn under_lock(
         &self,
         path: &VaultPath,
@@ -217,9 +251,9 @@ fn collect_head_paths(
         }
     };
     let mut names: Vec<std::ffi::OsString> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name())
-        .collect();
+        .map(|e| e.map(|entry| entry.file_name()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| DomainError::StorageUnavailable(format!("list HEAD entries: {e}")))?;
     names.sort();
     for name in names {
         let name = name.to_string_lossy().into_owned();

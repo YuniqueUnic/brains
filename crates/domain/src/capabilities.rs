@@ -87,6 +87,13 @@ pub struct CapabilityLimits {
     pub max_attachment_bytes: usize,
 }
 
+impl CapabilityLimits {
+    pub fn reindex_page_size(&self, requested: usize) -> usize {
+        self.reindex_page_max
+            .map_or(requested, |maximum| requested.min(maximum))
+    }
+}
+
 impl Capabilities {
     /// The cloudflare-rust profile (design §22.1): R2/D1 adapters deliver the
     /// same P0+P1(partial) feature set on the shared axum layer.
@@ -129,7 +136,7 @@ impl Capabilities {
             ("export".into(), true),
             ("archive".into(), true),
             ("reindex".into(), true),
-            ("semantic_search".into(), false), // no runtime mounts an embedding provider yet
+            ("semantic_search".into(), false), // disabled until a configured projection is ready
         ]);
         Self {
             resources: None,
@@ -144,10 +151,9 @@ impl Capabilities {
                 max_attachment_bytes,
             },
             features,
-            // Local/native has no embedding provider (issue #17): the port
-            // exists, the runtime reports it explicitly unavailable.
+            // Native retrieval is opt-in. A mounted provider supplies its current projection status.
             semantic: Some(Self::semantic_unavailable(
-                "no embedding provider in the native runtime",
+                "no native embedding provider configured",
             )),
             document_conversion: None,
             vault: Some(vault.to_owned()),
@@ -199,6 +205,15 @@ impl Capabilities {
             }
         }
         Ok(self)
+    }
+
+    pub fn with_semantic(mut self, report: SemanticCapability) -> Self {
+        self.features.insert(
+            "semantic_search".into(),
+            report.unavailable_reason.is_none(),
+        );
+        self.semantic = Some(report);
+        self
     }
 
     /// The explicit-off semantic report: no model, no projection.
