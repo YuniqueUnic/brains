@@ -105,15 +105,21 @@ print(
 now = int(time.time())
 report = current()
 today = datetime.fromtimestamp(now, timezone.utc)
-this_month = datetime(today.year, today.month, 10, tzinfo=timezone.utc)
+anchor = 20 if today.day in (9, 10) else 10
+this_month = datetime(today.year, today.month, anchor, tzinfo=timezone.utc)
+
+
 def boundary(offset):
     year, month = divmod(today.year * 12 + today.month - 1 + offset, 12)
-    return int(datetime(year, month + 1, 10, tzinfo=timezone.utc).timestamp())
+    return int(datetime(year, month + 1, anchor, tzinfo=timezone.utc).timestamp())
+
+
 offset = -1 if today < this_month else 0
 cycles = copy.deepcopy(report["settings"]["billing_cycles"])
 for cycle in cycles:
     if cycle["id"] == "r2":
-        cycle.update(start=boundary(offset), end=boundary(offset + 1))
+        fixed_end = now + 20
+        cycle.update(start=boundary(offset), end=fixed_end)
 report = save(
     body(report, enforced=True, billing_cycles=cycles, policy={"fraction": 0.8})
 )
@@ -139,17 +145,63 @@ print(
     flush=True,
 )
 
-before = {item["key"]: item["consumed"] for item in report["usage"] if item["rule"].startswith("r2-")}
-recurring = [{"id": "r2", "anchor_day": 10} if cycle["id"] == "r2" else cycle for cycle in cycles]
+before = {
+    item["key"]: item["consumed"]
+    for item in report["usage"]
+    if item["rule"].startswith("r2-")
+}
+recurring = [
+    {"id": "r2", "anchor_day": anchor} if cycle["id"] == "r2" else cycle
+    for cycle in cycles
+]
 report = save(body(report, billing_cycles=recurring))
-assert next(c for c in report["settings"]["billing_cycles"] if c["id"] == "r2") == {"id":"r2", "anchor_day":10}
-after = {item["key"]: item["consumed"] for item in current()["usage"] if item["rule"].startswith("r2-")}
-assert before.keys() == after.keys() and all(after[key] >= used for key, used in before.items())
-for invalid in ({"id":"r2","anchor_day":0},{"id":"r2","anchor_day":10,"start":0},{"id":"r2","anchor_day":11}):
-    save(body(report,billing_cycles=[invalid]), expected=400)
+assert next(c for c in report["settings"]["billing_cycles"] if c["id"] == "r2") == {
+    "id": "r2",
+    "anchor_day": anchor,
+}
+time.sleep(max(0, fixed_end + 1 - time.time()))
+fresh = current()
+assert all(
+    item["reset_at"] == boundary(offset + 1)
+    for item in fresh["usage"]
+    if item["rule"].startswith("r2-")
+), fresh["usage"]
+print(
+    "Charged fixed window expired in real time. Monthly administration still displayed its existing D1 counters with the extended reset.",
+    flush=True,
+)
+retained = request("GET", "/api/v1/file?path=resource-proof.md")
+assert retained[0] == 200, retained
+after = {
+    item["key"]: item["consumed"]
+    for item in current()["usage"]
+    if item["rule"].startswith("r2-")
+}
+assert before.keys() == after.keys() and all(
+    after[key] >= used for key, used in before.items()
+)
+for invalid in (
+    {"id": "r2", "anchor_day": 0},
+    {"id": "r2", "anchor_day": anchor, "start": 0},
+    {"id": "r2", "anchor_day": anchor + 1},
+):
+    save(body(report, billing_cycles=[invalid]), expected=400)
 assert current()["settings"]["revision"] == report["settings"]["revision"]
-print("A charged fixed period became recurring with identical boundaries and usage; invalid or overlapping edits were rejected: PASS", flush=True)
+print(
+    "Original R2 ledger keys remained after the old expiry; subsequent real R2 reads were charged there; changing the monthly day was rejected: PASS",
+    flush=True,
+)
 
+for shortcut in (
+    {"id": "r2", "start": boundary(offset), "end": boundary(offset + 1)},
+    {"id": "r2", "start": fixed_end, "end": boundary(offset + 1)},
+):
+    denied = save(body(report, billing_cycles=[shortcut]), expected=400)
+    assert "recorded usage" in denied["error"]["message"]
+print(
+    "A fixed date edit matching the displayed monthly bounds cannot open a new allowance.",
+    flush=True,
+)
 worker = next(rule for rule in report["rules"] if rule["id"] == "worker-requests")
 report = save(
     body(

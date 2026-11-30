@@ -377,23 +377,7 @@ impl ResourceBudget {
     }
 
     pub async fn usage(&self) -> DomainResult<Vec<BudgetUsage>> {
-        let mut usage = self.store.usage().await?;
-        let now = time::OffsetDateTime::now_utc();
-        for rule in &self.profile.rules {
-            if let Ok(charge) = self.profile.charge(
-                &rule.resource.service,
-                &rule.measure.metric,
-                0.0,
-                &self.account,
-                UsageEvidence::Bounded,
-                now,
-            ) && let Some(row) = usage.iter_mut().find(|u| u.key == charge.key)
-            {
-                row.rule = charge.rule;
-                row.limit = charge.limit;
-            }
-        }
-        Ok(usage)
+        current_usage(&self.profile, &self.account, self.store.as_ref()).await
     }
 
     pub async fn admission(
@@ -484,6 +468,42 @@ impl ResourceBudget {
             reset_at: charge.window.end,
         }
     }
+}
+
+/// Project active meter limits and reset dates onto their durable ledger rows.
+pub async fn current_usage(
+    profile: &ResourceProfile,
+    account: &str,
+    store: &dyn UsageStore,
+) -> DomainResult<Vec<BudgetUsage>> {
+    let now = time::OffsetDateTime::now_utc();
+    let charges: BTreeMap<_, _> = profile
+        .rules
+        .iter()
+        .filter_map(|rule| {
+            profile
+                .charge(
+                    &rule.resource.service,
+                    &rule.measure.metric,
+                    0.0,
+                    account,
+                    UsageEvidence::Bounded,
+                    now,
+                )
+                .ok()
+        })
+        .map(|charge| (charge.key.clone(), charge))
+        .collect();
+    let keys = charges.keys().cloned().collect::<Vec<_>>();
+    let mut usage = store.usage_including(&keys).await?;
+    for row in &mut usage {
+        if let Some(charge) = charges.get(&row.key) {
+            row.rule.clone_from(&charge.rule);
+            row.limit = charge.limit;
+            row.reset_at = charge.window.end;
+        }
+    }
+    Ok(usage)
 }
 
 fn now() -> i64 {

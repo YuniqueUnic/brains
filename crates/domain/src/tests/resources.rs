@@ -172,7 +172,7 @@ fn cropped_vectors_are_normalized_and_invalid_shapes_are_rejected() {
 fn monthly_billing_renews_at_utc_midnight_and_retains_its_anchor_after_a_short_month() {
     use time::{OffsetDateTime, format_description::well_known::Rfc3339};
     let at = |s| OffsetDateTime::parse(s, &Rfc3339).unwrap();
-    let cycle = BillingCycle::Monthly { anchor_day: 31 };
+    let cycle = BillingCycle::monthly(31);
     for (instant, start, end) in [
         (
             "2024-02-28T23:59:59Z",
@@ -201,4 +201,71 @@ fn monthly_billing_renews_at_utc_midnight_and_retains_its_anchor_after_a_short_m
             (at(start).unix_timestamp(), Some(at(end).unix_timestamp()))
         );
     }
+}
+
+#[test]
+fn charged_fixed_period_survives_monthly_adoption_and_later_schedule_edits() {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let at = |s| OffsetDateTime::parse(s, &Rfc3339).unwrap();
+    let nov1 = at("2026-11-01T00:00:00Z").unix_timestamp();
+    let nov28 = at("2026-11-28T00:00:00Z").unix_timestamp();
+    let dec10 = at("2026-12-10T00:00:00Z").unix_timestamp();
+    let jan10 = at("2027-01-10T00:00:00Z").unix_timestamp();
+    let mut profile = profile();
+    let fixed = |start, end| Some(BillingCycle::Fixed(FixedPeriod { start, end }));
+    profile
+        .context
+        .billing_cycles
+        .insert("r2".into(), fixed(nov1, nov28));
+    let charge = |p: &ResourceProfile, time| {
+        p.charge(
+            "r2",
+            "class_a_operations",
+            1.0,
+            "account",
+            UsageEvidence::Exact,
+            time,
+        )
+        .unwrap()
+    };
+    let nov20 = at("2026-11-20T00:00:00Z");
+    let original = charge(&profile, nov20);
+    profile
+        .context
+        .update_cycle(
+            "r2".into(),
+            Some(BillingCycle::monthly(10)),
+            Some(nov28),
+            nov20,
+        )
+        .unwrap();
+    for time in [nov20, at("2026-12-09T23:59:59Z")] {
+        let carried = charge(&profile, time);
+        assert_eq!(carried.key, original.key);
+        assert_eq!(carried.window.end, Some(dec10));
+    }
+    let dec11 = at("2026-12-11T00:00:00Z");
+    let renewed = charge(&profile, at("2026-12-10T00:00:00Z"));
+    assert_ne!(original.key, renewed.key);
+    assert_eq!(
+        renewed.window,
+        UsageWindow {
+            start: dec10,
+            end: Some(jan10)
+        }
+    );
+    // The ledger still contains only the November charge when the owner edits settings.
+    profile
+        .context
+        .update_cycle("r2".into(), fixed(dec10, jan10), Some(nov28), dec11)
+        .unwrap();
+    let mut restored = ResourceProfile::parse(&serde_json::to_string(&profile).unwrap()).unwrap();
+    let overlap = fixed(at("2026-12-01T00:00:00Z").unix_timestamp(), jan10);
+    assert!(
+        restored
+            .context
+            .update_cycle("r2".into(), overlap, Some(nov28), dec11)
+            .is_err()
+    );
+    assert_eq!(charge(&restored, dec11).key, renewed.key);
 }

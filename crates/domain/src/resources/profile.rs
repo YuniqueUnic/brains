@@ -104,7 +104,7 @@ impl ResourceProfile {
                 rule.id
             )));
         }
-        let window = rule.window.resolve(now, &self.context)?;
+        let (window, ledger) = rule.window.resolved_windows(now, &self.context)?;
         let (base_unit, _) = canonical_unit(&rule.measure.unit)?;
         // Aliases and policy values do not identify consumption.
         let identity = serde_json::to_vec(&(
@@ -116,7 +116,7 @@ impl ResourceProfile {
         ))
         .map_err(|e| DomainError::Internal(e.to_string()))?;
         let meter = hex::encode(Sha256::digest(identity));
-        let key = serde_json::to_vec(&(&meter, window.start, window.end))
+        let key = serde_json::to_vec(&(&meter, ledger.start, ledger.end))
             .map_err(|e| DomainError::Internal(e.to_string()))?;
         Ok(BudgetCharge {
             key: hex::encode(Sha256::digest(key)),

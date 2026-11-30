@@ -124,10 +124,7 @@ async fn build_state(
         if let Some(budget) = &vault.resources
             && let Err(accounting) = budget.flush_accounting().await
         {
-            return Err(Box::new(plain_error(
-                503,
-                &format!("resource accounting: {}", accounting.code()),
-            )));
+            worker::console_error!("Accounting after setup failure: {}", accounting.code());
         }
         return Err(Box::new(plain_error(500, &error.to_string())));
     }
@@ -291,7 +288,9 @@ async fn serve(req: HttpRequest, env: Env) -> Result<FetchResponse, worker::Erro
             budget.debit("workers", "requests", 1.0).await
         }
     {
-        let error = budget.flush_accounting().await.err().unwrap_or(error);
+        if let Err(accounting) = budget.flush_accounting().await {
+            worker::console_error!("Accounting after rejected request: {}", accounting.code());
+        }
         return Ok(resource_error(error, head_request));
     }
     let budget = state.vault.resources.clone();
