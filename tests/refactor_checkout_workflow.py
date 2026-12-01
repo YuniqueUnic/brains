@@ -59,6 +59,14 @@ def exercise_checkout_refactor(cli, profile, root):
     create("external.md", "[A](/work/a.md#alpha)\n")
     checkout = root / f"{profile}-checkout"
     call("checkout", checkout, "--prefix", "work")
+    # Existing destinations belong to their caller, even when they have no checkout manifest.
+    occupied = root / f"{profile}-occupied"
+    occupied.mkdir()
+    marker = occupied / "keep.md"
+    marker.write_bytes(b"existing bytes")
+    refused = subprocess.run([str(cli.binary), "--profile", profile, "checkout", str(occupied), "--prefix", "work"],
+                             env=cli.env, capture_output=True, timeout=30)
+    assert refused.returncode and list(occupied.iterdir()) == [marker] and marker.read_bytes() == b"existing bytes"
     files = checkout / "work"
     (files / "new").mkdir()
     (files / "a.md").rename(files / "new/one.md")
@@ -191,3 +199,111 @@ def exercise_checkout_refactor(cli, profile, root):
                                   capture_output=True, env=cli.env, timeout=30)
         assert rejected.returncode == 2 and b"old path keeps its history" in rejected.stderr
     assert call("cat", "spelling/source.md") == b"Keep my history"
+
+
+def exercise_checkout_collisions(cli, profile, root):
+    # R2 keeps each logical spelling independent of the checkout's physical volume.
+    def create(path, data):
+        cli(profile, "put", path, "--create", data=data)
+
+    def trash(path):
+        cli(profile, "rm", path, "--force", "--if-revision", cli.stat(profile, path)["revision"])
+
+    def tree(directory):
+        return {str(path.relative_to(directory)): path.read_bytes() if path.is_file() else None
+                for path in directory.rglob("*")}
+
+    def refused(directory, first, second, *args):
+        before = tree(directory)
+        result = subprocess.run([str(cli.binary), "--profile", profile, *map(str, args)],
+                                env=cli.env, capture_output=True, timeout=30)
+        assert result.returncode and b"collision" in result.stderr, result.stderr
+        message = result.stderr.decode()
+        assert first in message and second in message, (first, second, message)
+        assert tree(directory) == before, (first, second)
+        assert not list(root.glob(".brains-export-*"))
+
+    for name, first, second in (
+        ("case", "Case.md", "case.md"),
+        ("directories", "Team/a.md", "team/b.md"),
+        ("sigma", "Σ.md", "ς.md"),
+        ("file-directory", "a.md", "a.md/child.md"),
+    ):
+        prefix = f"portable/{name}"
+        one, two = f"{prefix}/{first}", f"{prefix}/{second}"
+        marker = f"{prefix}/00.md"
+        create(marker, b"old")
+        create(one, b"one")
+        tracked = root / f"tracked-{name}"
+        cli(profile, "checkout", tracked, "--prefix", prefix)
+        cli.put(profile, marker, b"new")
+        create(two, b"two")
+
+        output = root / f"checkout-{name}"
+        refused(output, one, two, "checkout", output, "--prefix", prefix)
+        assert not output.exists()
+        if name == "case":
+            rejected_export = root / "rejected-working-tree-export"
+            refused(rejected_export, one, two, "export", rejected_export, "--format", "working-tree")
+            assert not rejected_export.exists()
+        for flags in (["--dry-run"], []):
+            refused(tracked, one, two, "pull", tracked, *flags)
+
+        # Only the original manifest now knows the old spelling.
+        trash(one)
+        (tracked / one).unlink()
+        refused(tracked, one, two, "pull", tracked)
+        cli(profile, "checkout", output, "--prefix", prefix)
+        assert (output / two).read_bytes() == b"two" and (output / marker).read_bytes() == b"new"
+        manifest = json.loads((output / ".brain" / "working-copy.json").read_text())
+        assert set(manifest["files"]) == {two, marker}
+        assert not json.loads(cli(profile, "status", output, "--json"))["rows"]
+
+    # Existing files and empty directories may never have appeared in the manifest.
+    prefix = "portable/untracked"
+    marker = f"{prefix}/00.md"
+    create(marker, b"prior")
+    working = root / "untracked-alias"
+    cli(profile, "checkout", working, "--prefix", prefix)
+    cli.put(profile, marker, b"later")
+    local = working / prefix
+    (local / "Loose.md").write_bytes(b"private")
+    incoming = f"{prefix}/loose.md"
+    create(incoming, b"remote")
+    refused(working, f"{prefix}/Loose.md", incoming, "pull", working)
+    (local / "Loose.md").unlink()
+    (local / "Team").mkdir()
+    child = f"{prefix}/team/new.md"
+    create(child, b"inside")
+    refused(working, f"{prefix}/Team", child, "pull", working)
+    (local / "Team").rmdir()
+
+    # A decomposed local filename can also alias an NFC vault path on the actual volume.
+    decomposed, composed = "Cafe\u0301.md", "Café.md"
+    (local / decomposed).write_bytes(b"local spelling")
+    if (local / composed).exists():
+        create(f"{prefix}/{composed}", b"remote spelling")
+        refused(working, decomposed, composed, "pull", working)
+    (local / decomposed).unlink()
+    cli(profile, "pull", working)
+    assert (local / "00.md").read_bytes() == b"later"
+    assert (working / child).read_bytes() == b"inside" and (working / incoming).read_bytes() == b"remote"
+    assert not json.loads(cli(profile, "status", working, "--json"))["rows"]
+    # A deletion that has already been pulled no longer reserves a former file as a directory.
+    released = f"{prefix}/reusable.md"
+    create(released, b"old file")
+    cli(profile, "pull", working)
+    trash(released)
+    cli(profile, "pull", working)
+    assert not (working / released).exists()
+    child = released + "/child.md"
+    create(child, b"new child")
+    cli(profile, "pull", working)
+    assert (working / child).read_bytes() == b"new child"
+    assert not json.loads(cli(profile, "status", working, "--json"))["rows"]
+    exported = root / "portable-working-tree-export"
+    cli(profile, "export", exported, "--format", "working-tree")
+    assert (exported / child).read_bytes() == b"new child"
+    export_manifest = json.loads((exported / ".brain" / "export-manifest.json").read_text())
+    assert child in {entry["path"] for entry in export_manifest["entries"]}
+    print("Checkout, pull and export: four alias pairs, manifest-only names, untracked files and empty directories checked")

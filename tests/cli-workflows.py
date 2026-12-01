@@ -124,6 +124,8 @@ def exercise(root, source_mode, local_url=None, local_token=None):
         assert "local → cloud: 0" in cli("local", *sync_args).decode()
         assert len(cli("cloud", "history", "bulk/note-09.md", "--json").splitlines()) == 1
         print("Worker bulk sync: 55 writes, matching content and stable history on rerun")
+        from refactor_checkout_workflow import exercise_checkout_collisions
+        exercise_checkout_collisions(cli, "cloud", root)
     for profile in ("local", "cloud"):
         exercise_repeated_relations(cli, profile)
         exercise_path_subtrees(cli, profile)

@@ -12,6 +12,7 @@ pub mod filesystem;
 pub mod import;
 pub mod library;
 pub mod local;
+mod materialize;
 pub mod okf;
 pub mod refactor;
 pub mod retry;
