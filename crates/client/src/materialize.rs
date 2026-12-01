@@ -2,7 +2,7 @@
 use crate::endpoint::{FileEndpoint, read_verified};
 use crate::{ClientError, ClientResult};
 use brains_api_types::{ContentRefDto, Entry};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -160,17 +160,25 @@ impl Materialization {
         let names = portable_names(incoming)?;
         let mut directories = HashMap::new();
         if let Some((root, disk)) = disk {
+            let mut manifest_names = HashSet::new();
             let existing = tracked
                 .into_iter()
-                .map(|name| (name, Kind::File))
-                .chain(disk.files.keys().map(|name| (name.as_str(), Kind::File)))
+                .map(|path| (path, Kind::File, true))
+                .chain(
+                    disk.files
+                        .keys()
+                        .map(|path| (path.as_str(), Kind::File, false)),
+                )
                 .chain(
                     disk.directories
                         .keys()
-                        .map(|name| (name.as_str(), Kind::Directory)),
+                        .map(|path| (path.as_str(), Kind::Directory, false)),
                 );
-            for (path, kind) in existing {
+            for (path, kind, tracked) in existing {
                 for name in parts(path, kind) {
+                    if tracked {
+                        manifest_names.insert(name.spelling);
+                    }
                     if let Some(wanted) = names.get(&folded(name.spelling))
                         && (wanted.spelling != name.spelling || wanted.kind != name.kind)
                     {
@@ -181,6 +189,21 @@ impl Materialization {
             // Filesystems may equate additional spellings, for example decomposed local Unicode.
             // Ask the actual directory before allowing any pull writes.
             for name in names.values() {
+                // A tracked spelling identifies its decomposed disk entry. An
+                // untracked spelling still belongs to the user: fail before
+                // writing other files if an incoming path aliases that name.
+                if !manifest_names.contains(name.spelling)
+                    && let Some(path) = disk
+                        .files
+                        .get(name.spelling)
+                        .or_else(|| disk.directories.get(name.spelling))
+                    && path.file_name() != Path::new(name.spelling).file_name()
+                {
+                    return Err(Collision::Local.error(
+                        name.source,
+                        &path.strip_prefix(root).unwrap_or(path).to_string_lossy(),
+                    ));
+                }
                 if let Some(path) = disk.directories.get(name.spelling) {
                     directories.insert(name.spelling.to_owned(), path.to_owned());
                 } else if !disk.files.contains_key(name.spelling) {
