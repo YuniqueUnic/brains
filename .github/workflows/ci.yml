@@ -51,6 +51,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Install the repository Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@v2
@@ -66,10 +68,20 @@ jobs:
         run: echo "XIDLC=$RUNNER_TEMP/xidlc/bin/xidlc" >> "$GITHUB_ENV"
       - name: Regenerate committed SDK artifacts
         run: bash scripts/gen-api.sh
+      - name: Check all shipped dates against the proposed and base locks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          args=()
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then args+=(--base "$BASE_SHA"); fi
+          python3 scripts/api-versions.py check --compiler "$XIDLC" "${args[@]}"
+      - name: Exercise adding a date, replacing a lock and retiring a date
+        run: python3 tests/dated-contract-freeze.py "$XIDLC"
       - name: Fail on any drift
         run: |
-          git diff --exit-code -- sdk crates/api-http/src/contract
-          untracked=$(git ls-files --others --exclude-standard -- sdk crates/api-http/src/contract)
+          paths=(api/versions.idl sdk crates/api-http/src/contract tests/fixtures/dated-api)
+          git diff --exit-code -- "${paths[@]}"
+          untracked=$(git ls-files --others --exclude-standard -- "${paths[@]}")
           if [ -n "$untracked" ]; then
             echo "generated files missing from git: $untracked"
             exit 1
@@ -163,6 +175,23 @@ jobs:
           if [[ "$VARIANT" == basic ]]; then flags+=(--no-default-features); fi
           cargo build --locked --release --target ${{ matrix.target }} -p brains-server -p brains-cli "${flags[@]}"
           tar cf "native-${{ matrix.id }}.tar" -C target/${{ matrix.target }}/release bsx brains-server
+      - name: Build the dated test clients and verify the released headerless CLI
+        if: matrix.id == 'full'
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p dated-api-fixture --bins
+          archive=brains-0.13.0-linux-x64
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/$archive.tar.gz" "https://github.com/YuniqueUnic/brains/releases/download/v0.13.0/$archive.tar.gz"
+          echo "4d5970041050f863276382c0de6f2eaedc1fc95fcdfa572178196b5893e3d6de  $RUNNER_TEMP/$archive.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/$archive.tar.gz" -C "$RUNNER_TEMP" "$archive/bsx"
+          mv "$RUNNER_TEMP/$archive/bsx" "$RUNNER_TEMP/bsx-0.13.0"
+          tar cf dated-api-native.tar -C target/${{ matrix.target }}/release dated-api-server dated-api-sdk -C "$RUNNER_TEMP" bsx-0.13.0
+      - uses: actions/upload-artifact@v7
+        if: matrix.id == 'full'
+        with:
+          name: dated-api-native
+          path: dated-api-native.tar
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.id }}
@@ -241,6 +270,17 @@ jobs:
         run: worker-build --release
         env:
           RUSTFLAGS: ${{ env.WASM_RUSTFLAGS }}
+      - name: Build the dated test Worker
+        working-directory: tests/fixtures/dated-api
+        run: worker-build --release
+        env:
+          RUSTFLAGS: ${{ env.WASM_RUSTFLAGS }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dated-api-worker
+          path: tests/fixtures/dated-api/build
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v7
         with:
           name: worker-build
@@ -279,8 +319,18 @@ jobs:
           path: apps/web/dist
       - name: Exercise native feature combinations
         run: python3 tests/feature-workflows.py --fts-cli target/release/bsx --fts-server target/release/brains-server --basic-cli target/basic/release/bsx --basic-server target/basic/release/brains-server
-      - name: Generated TypeScript SDK business acceptance
-        run: bash tests/http-sdk/run.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: dated-api-native
+          path: artifacts
+      - name: Dated API, released CLI and generated SDKs against the native server
+        env:
+          BRAINS_LEGACY_CLI_BIN: ${{ github.workspace }}/target/release/bsx-0.13.0
+          BRAINS_RUST_SDK_BIN: ${{ github.workspace }}/target/release/dated-api-sdk
+          BRAINS_DATE_FIXTURE_BIN: ${{ github.workspace }}/target/release/dated-api-server
+        run: |
+          tar xf artifacts/dated-api-native.tar -C target/release
+          python3 tests/dated-api.py
       - name: Standalone CLI and native server handoff
         run: python3 tests/local-workflows.py
       - uses: actions/download-artifact@v8
@@ -351,8 +401,6 @@ jobs:
           python-version: '3.12'
       - name: Run isolated Worker business smoke
         run: python3 scripts/run-workerd.py -- bash tests/worker-smoke.sh
-      - name: Generated SDK against Worker
-        run: python3 scripts/run-workerd.py -- bash tests/http-sdk/run.sh
       - name: Resource settings and quota recovery
         run: python3 scripts/run-workerd.py -- python3 tests/resource-settings.py
       - name: D1 ledger receipt conservation
@@ -367,6 +415,21 @@ jobs:
           path: artifacts
       - name: Extract native binaries
         run: mkdir -p target/release && tar xf artifacts/native-full.tar -C target/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: dated-api-native
+          path: artifacts
+      - uses: actions/download-artifact@v8
+        with:
+          name: dated-api-worker
+          path: tests/fixtures/dated-api/build
+      - name: Dated API, released CLI and generated SDKs against workerd
+        env:
+          BRAINS_LEGACY_CLI_BIN: ${{ github.workspace }}/target/release/bsx-0.13.0
+          BRAINS_RUST_SDK_BIN: ${{ github.workspace }}/target/release/dated-api-sdk
+        run: |
+          tar xf artifacts/dated-api-native.tar -C target/release
+          python3 scripts/run-workerd.py --entrypoint tests/fixtures/dated-version-worker.mjs -- python3 tests/dated-api.py
       - name: Archive and profile-pair sync through the CLI
         run: |
           python3 scripts/run-workerd.py -- python3 tests/cli-workflows.py --source-mode local

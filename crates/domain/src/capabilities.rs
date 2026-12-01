@@ -8,6 +8,9 @@ pub use resources::{AdmissionState, ResourceCapability};
 
 use serde::{Deserialize, Serialize};
 
+/// The mounted HTTP protocol family, also reported by standalone instances.
+pub const API_FAMILY: &str = "1";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Runtime {
@@ -145,7 +148,7 @@ impl Capabilities {
             resources: None,
             admission: None,
             build_version: build_version.to_owned(),
-            api_version: "1".into(),
+            api_version: API_FAMILY.into(),
             store_format: 1,
             runtime: Runtime::LocalRust,
             limits: CapabilityLimits {

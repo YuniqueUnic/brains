@@ -7,6 +7,8 @@ tags: [meta, guide]
 
 本页供直接接入服务器的客户端使用。常规笔记操作见 [AI 协作守则](ai-guide.md)。
 
+请求可带 `Brains-Version: 2026-12-01` 固定接口日期。省略此头时，服务端始终使用首个公开日期。选定日期会随响应返回，包含 304、认证失败和配额不足的响应。日期无效、重复或未知时返回 400 `INVALID_API_VERSION`，已退役日期返回 410 `RETIRED_API_VERSION`。HEAD 失败时从 `X-Brain-Error-Code` 读取错误码。
+
 ## 请求示例
 
 ```bash

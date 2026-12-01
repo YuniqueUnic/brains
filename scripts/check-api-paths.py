@@ -2,6 +2,7 @@
 """Enforce slash-separated literal segments in declared and generated API routes."""
 
 import json
+import argparse
 from pathlib import Path
 import re
 import sys
@@ -24,12 +25,14 @@ def invalid(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--idl", type=Path, default=ROOT / "api/brains.idl")
+    parser.add_argument("--openapi", type=Path, default=ROOT / "sdk/openapi/brains-openapi.json")
+    args = parser.parse_args()
     declared = re.findall(
-        r'\bpath\s*=\s*"([^"]+)"', (ROOT / "api/brains.idl").read_text()
+        r'\bpath\s*=\s*"([^"]+)"', args.idl.read_text()
     )
-    generated = json.loads((ROOT / "sdk/openapi/brains-openapi.json").read_text())[
-        "paths"
-    ]
+    generated = json.loads(args.openapi.read_text())["paths"]
     violations = sorted({p for p in [*declared, *generated] if invalid(p)})
     if violations:
         for path in violations:

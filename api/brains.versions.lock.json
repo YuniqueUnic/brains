@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "algorithm_version": 2,
+  "versions": {
+    "2026-12-01": {
+      "id": "v2026_12_01",
+      "fingerprint": "sha256:3670c2120191d658e79b8b33e0b1fdbc4599ce47dc3dba35b7d9b838a58238bb",
+      "openapi_fingerprint": "sha256:12f4e01627fafe7007c3842960966b68bb2b0a326de44ecec03e60e7d958f2e7"
+    }
+  }
+}

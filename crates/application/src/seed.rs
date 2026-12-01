@@ -113,6 +113,10 @@ fn previously_shipped(path: &str, sha256: &str) -> bool {
         "inbox/README.md" => &[
             "a8da4b93dd09dd792952b13242d60b813c0265cf4a3a57ee8ab0840f6806f23d", // released Windows CRLF
         ],
+        "docs/http-api.md" => &[
+            "5227a3d97b1fba2348d0c901e6824561b17c9c850103f2f79890e76d174b562a", // v0.13.0
+            "9e4f94dac3347be0fc6495a9233db90044ea6add827c31a59c369dfb05c0f068", // CRLF form
+        ],
         _ => &[],
     };
     hashes.contains(&sha256)

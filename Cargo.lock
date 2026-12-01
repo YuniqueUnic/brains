@@ -856,6 +856,7 @@ dependencies = [
  "sha2",
  "time",
  "tokio",
+ "tower",
  "tower-http 0.7.1",
  "xidl-rust-axum",
 ]
@@ -1100,7 +1101,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "time",
- "tower",
  "wasm-bindgen",
  "worker",
 ]
@@ -1784,6 +1784,23 @@ name = "datasketches"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c286de4e81ea2590afc24d754e0f83810c566f50a1388fa75ebd57928c0d9745"
+
+[[package]]
+name = "dated-api-fixture"
+version = "0.13.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "brains-api-http",
+ "brains-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "wasm-bindgen",
+ "worker",
+ "xidl-rust-axum",
+]
 
 [[package]]
 name = "dbase"

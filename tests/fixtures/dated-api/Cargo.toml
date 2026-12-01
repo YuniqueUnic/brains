@@ -1,0 +1,39 @@
+[package]
+name = "dated-api-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "dated-api-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "dated-api-sdk"
+path = "src/bin/sdk.rs"
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["json"] }
+brains-api-http = { path = "../../../crates/api-http", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tower.workspace = true
+xidl-rust-axum = { workspace = true, features = ["router"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum = { workspace = true, features = ["tokio", "http1"] }
+brains-sdk = { path = "../../../sdk/rust" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+xidl-rust-axum = { workspace = true, features = ["client"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { version = "=0.9.0", features = ["axum", "http"] }
+wasm-bindgen = "0.2"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

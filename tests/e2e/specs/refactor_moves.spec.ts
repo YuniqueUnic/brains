@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { headingIds, initializePlanner } from "../../../sdk/planner/index";
+import { API_VERSION, API_VERSION_HEADER } from "../../../sdk/typescript/api-version";
 import { expect, type Page } from "@playwright/test";
 import { describe, it } from "@serenity-js/playwright-test";
 import { CallBrainsApi } from "../screenplay/abilities/CallBrainsApi";
@@ -25,6 +26,11 @@ describe("refactor-safe moves", () => {
     const referrer = `${directory}/index.md`;
     const api = CallBrainsApi.using(Instance.baseUrl, Instance.token);
     actor.whoCan(api);
+    const requests: { path: string; date?: string }[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/")) requests.push({ path, date: request.headers()[API_VERSION_HEADER.toLowerCase()] });
+    });
     await page.addInitScript(() => localStorage.setItem("brains-lang", "en"));
     const markdown = [
       "# Reader", "[Jump to section](#foo-bar)", "## Reader\n## Reader-1\n## API  Guide\n## <em>Markup</em> $x^2$",
@@ -65,6 +71,10 @@ describe("refactor-safe moves", () => {
     await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Move undone." })).toBeVisible();
     expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](before.md#foo-bar)");
     const history = await api.get(`revisions?path=${encodeURIComponent(target)}`);
+    expect(requests.map(request => request.path)).toEqual(expect.arrayContaining([
+      "/api/v1/session", "/api/v1/file", "/api/v1/revision",
+    ]));
+    expect([...new Set(requests.map(request => request.date))]).toEqual([API_VERSION]);
     expect((await history.json()).items.map((r: { action: string }) => r.action)).toEqual(["trash", "copy"]);
   });
 

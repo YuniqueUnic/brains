@@ -9,9 +9,9 @@ pub mod context;
 /// Generated from `api/brains.idl` by scripts/gen-api.sh: the `brains`
 /// module inside holds payload types, the service traits and the axum
 /// servers.
-#[path = "contract/brains.rs"]
 pub mod contract;
 pub mod error;
 pub mod routes;
 pub mod service;
 pub mod state;
+pub mod versioning;

@@ -1,0 +1,10 @@
+{
+  "header": "Brains-Version",
+  "errors": {
+    "invalid": "INVALID_API_VERSION",
+    "retired": "RETIRED_API_VERSION"
+  },
+  "versions": [
+    { "date": "2026-12-01", "state": "supported" }
+  ]
+}

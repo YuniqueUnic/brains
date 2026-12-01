@@ -14,11 +14,50 @@ use axum::response::Response;
 
 use crate::auth::AuthSource;
 use crate::context::{RequestContext, scope};
+use crate::contract::catalog::{ApiVersion, DatedRouters};
 use crate::error;
 use crate::state::{Blob, Head, Idx, Rev, SharedState};
+use crate::versioning::{VersionLayer, is_api_path};
+use std::{convert::Infallible, future::Future};
+use tower::{Layer, Service as TowerService};
 use xidl_rust_axum::Service;
 
 pub fn build_router<H: Head, R: Rev, B: Blob, I: Idx>(state: SharedState<H, R, B, I>) -> Router {
+    routes(state).layer(VersionLayer::<ApiVersion>::new())
+}
+
+/// A request passed to a runtime after the shared ingress has selected or bypassed its date.
+pub struct IngressRequest(Request);
+
+impl IngressRequest {
+    pub fn request(&self) -> &Request {
+        &self.0
+    }
+
+    /// The runtime has finished admission and can supply state for this request.
+    pub async fn dispatch<H: Head, R: Rev, B: Blob, I: Idx>(
+        self,
+        state: SharedState<H, R, B, I>,
+    ) -> Result<Response, Infallible> {
+        routes(state).call(self.0).await
+    }
+}
+
+/// Workers acquire state per request. Their early returns stay inside the same date boundary.
+pub async fn with_ingress<F, E>(
+    request: Request,
+    mut handle: impl FnMut(IngressRequest) -> F,
+) -> Result<Response, E>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    VersionLayer::<ApiVersion>::new()
+        .layer(tower::service_fn(move |req| handle(IngressRequest(req))))
+        .call(request)
+        .await
+}
+
+fn routes<H: Head, R: Rev, B: Blob, I: Idx>(state: SharedState<H, R, B, I>) -> Router {
     let files = crate::contract::brains::FilesServer::new(crate::service::FilesService {
         state: state.clone(),
     });
@@ -29,7 +68,7 @@ pub fn build_router<H: Head, R: Rev, B: Blob, I: Idx>(state: SharedState<H, R, B
     let session = crate::contract::brains::SessionsServer::new(crate::service::SessionService {
         state: state.clone(),
     });
-    let api = files
+    let head = files
         .into_router()
         .merge(session.into_router())
         .merge(archives.into_router())
@@ -46,28 +85,33 @@ pub fn build_router<H: Head, R: Rev, B: Blob, I: Idx>(state: SharedState<H, R, B
             state.limits.max_attachment_bytes + 1024 * 1024,
         ));
 
-    // `mut` is consumed by the local-profile SPA fallback below.
+    let dated = DatedRouters { v2026_12_01: head };
+    // Non-API paths use the local SPA when configured, or the normal JSON miss.
     #[allow(unused_mut)]
-    let mut router = Router::new()
-        .nest("/api/v1", api)
-        // Anything under /api but outside /api/v1 is an API miss: JSON 404,
-        // never the SPA shell (§5.1).
-        .route("/api", axum::routing::any(error::api_not_found))
-        .route("/api/{*rest}", axum::routing::any(error::api_not_found))
-        .route("/healthz", axum::routing::get(error::healthz));
-    // SPA fallback is local-profile only (§9.2); the Worker serves assets via
-    // the ASSETS binding and never sees non-API paths.
+    let mut non_api = Router::new().fallback(error::api_not_found);
     #[cfg(feature = "local")]
     if let Some(dist) = &state.web_dist {
         let index = dist.join("index.html");
         let serve = tower_http::services::ServeDir::new(dist)
             .append_index_html_on_directories(true)
             .fallback(tower_http::services::ServeFile::new(index));
-        router = router.fallback_service(serve);
+        non_api = Router::new().fallback_service(serve);
     }
-    #[cfg(not(feature = "local"))]
-    let _ = &state.web_dist;
-    router
+    Router::new()
+        .nest_service(
+            &format!("/api/v{}", brains_domain::capabilities::API_FAMILY),
+            dated.service(),
+        )
+        .route("/healthz", axum::routing::get(error::healthz))
+        .fallback_service(tower::service_fn(move |request: Request| {
+            let mut non_api = non_api.clone();
+            async move {
+                if is_api_path(request.uri().path()) {
+                    return Ok(error::api_not_found().await);
+                }
+                non_api.call(request).await
+            }
+        }))
 }
 
 /// Every /api/v1 request carries a request id and an authenticated principal
@@ -92,10 +136,7 @@ async fn authenticate<H: Head, R: Rev, B: Blob, I: Idx>(
         &state.allowed_origins,
     ) {
         Ok(source) => source,
-        Err(brains_domain::DomainError::Forbidden(message)) => {
-            return error::forbidden(message, &request_id);
-        }
-        Err(err) => return error::unauthorized(err.to_string(), &request_id),
+        Err(err) => return error::authorization(request.method(), err, &request_id),
     };
 
     request.extensions_mut().insert(request_id.clone());

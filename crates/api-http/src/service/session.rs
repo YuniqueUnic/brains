@@ -64,7 +64,7 @@ impl<H: Head, R: Rev, B: Blob, I: Idx> contract::Sessions for SessionService<H, 
         })
     }
 
-    async fn current(&self) -> ::xidl_rust_axum::Result<contract::Session> {
+    async fn current(&self) -> Result<contract::Session, contract::SessionsCurrentError> {
         let ctx = current();
         let csrf = ctx
             .auth

@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import manifest from "../package.json";
+import { API_VERSION, API_VERSION_HEADER } from "../../../sdk/typescript/api-version";
 
 async function authorized(request: Request, expected: string): Promise<boolean> {
   const token = request.headers.get("Authorization");
@@ -16,7 +17,11 @@ async function authorized(request: Request, expected: string): Promise<boolean> 
 async function api(env: Env, path: string, body?: unknown) {
   const response = await env.BRAINS_API.fetch(new Request(`https://brains.internal/api/v1${path}`, {
     method: body === undefined ? "GET" : "POST",
-    headers: { Authorization: `Bearer ${env.BRAINS_API_TOKEN}`, "Content-Type": "application/json" },
+    headers: {
+      Authorization: `Bearer ${env.BRAINS_API_TOKEN}`,
+      "Content-Type": "application/json",
+      [API_VERSION_HEADER]: API_VERSION,
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   }));
   if (!response.ok) {

@@ -4,7 +4,7 @@
 //! §11.3, §15). Every status a handler can produce is a typed `raises(...)`
 //! exception in `api/brains.idl`, serialized by the generated transport.
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 /// Build the shared error envelope: `{"error": {code, message, request_id}}`.
@@ -22,19 +22,32 @@ fn respond(status: StatusCode, code: &str, message: String, request_id: &str) ->
     (status, axum::Json(envelope(code, message, request_id))).into_response()
 }
 
-/// 401 for requests without (or with invalid) credentials.
-pub fn unauthorized(message: String, request_id: &str) -> Response {
-    respond(
-        StatusCode::UNAUTHORIZED,
-        "UNAUTHENTICATED",
-        message,
-        request_id,
-    )
+pub(crate) fn for_method(
+    method: &Method,
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    id: &str,
+) -> Response {
+    if method == Method::HEAD {
+        return (status, [("X-Brain-Error-Code", code)]).into_response();
+    }
+    respond(status, code, message, id)
 }
 
-/// 403 for failed CSRF/Origin validation on cookie-driven mutations.
-pub fn forbidden(message: String, request_id: &str) -> Response {
-    respond(StatusCode::FORBIDDEN, "FORBIDDEN", message, request_id)
+pub fn authorization(method: &Method, error: brains_domain::DomainError, id: &str) -> Response {
+    match error {
+        brains_domain::DomainError::Forbidden(message) => {
+            for_method(method, StatusCode::FORBIDDEN, "FORBIDDEN", message, id)
+        }
+        error => for_method(
+            method,
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHENTICATED",
+            error.to_string(),
+            id,
+        ),
+    }
 }
 
 /// JSON 404 for unknown API routes, never the SPA shell (§5.1).

@@ -21,6 +21,7 @@ members = [
     "apps/worker",
     "apps/cli",
     "sdk/rust",
+    "tests/fixtures/dated-api",
 ]
 
 [workspace.package]
@@ -100,4 +101,7 @@ strip = "symbols"
 strip = "debuginfo"
 
 [profile.release.package.brains-planner]
+strip = "debuginfo"
+
+[profile.release.package.dated-api-fixture]
 strip = "debuginfo"
