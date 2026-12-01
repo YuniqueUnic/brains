@@ -24,6 +24,7 @@ impl<H: Head, R: Rev, B: Blob, I: Idx> FilesService<H, R, B, I> {
             .map_err(map)?;
         Ok(contract::FileProvenance {
             head_revision: view.head_revision,
+            reindex_required: view.reindex_required,
             root_revision: view.root_revision,
             copied_from: view.copied_from.map(|source| contract::CopiedFrom {
                 path: source.path,

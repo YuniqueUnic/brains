@@ -238,6 +238,10 @@ impl FileEndpoint for RetryingEndpoint<'_> {
     fn list_page(&self, query: &ListQuery) -> ClientResult<FilePage> {
         self.policy.run(|| self.inner.list_page(query))
     }
+    fn history_index_covers(&self, expected: &Entry) -> ClientResult<bool> {
+        self.policy
+            .run(|| self.inner.history_index_covers(expected))
+    }
     fn repair_page_size(&self) -> ClientResult<usize> {
         self.policy.run(|| self.inner.repair_page_size())
     }

@@ -9,7 +9,6 @@ use brains_sdk::planner::{HistoryPoint, HistoryRecord, HistoryWalk};
 enum Reader {
     Indexed,
     Paged,
-    Unavailable,
 }
 
 impl Reader {
@@ -17,10 +16,8 @@ impl Reader {
         let features = client.capabilities()?.features;
         Ok(if features.get("copy_provenance_index") == Some(&true) {
             Self::Indexed
-        } else if features.get("copy_provenance_history_scan") == Some(&true) {
-            Self::Paged
         } else {
-            Self::Unavailable
+            Self::Paged
         })
     }
 }
@@ -167,7 +164,10 @@ pub fn move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<Move
     match Reader::advertised(client)? {
         Reader::Indexed => {
             let view = client.file_provenance(&entry.path)?;
-            if view.head_revision != entry.revision || view.root_revision.is_none() {
+            if view.head_revision != entry.revision
+                || view.root_revision.is_none()
+                || view.reindex_required
+            {
                 return Ok(MoveProvenance {
                     provenance_notice: Some(
                         "move provenance is unconfirmed at this revision; reindex may be required"
@@ -183,17 +183,10 @@ pub fn move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<Move
             })
         }
         Reader::Paged => paged_move_provenance(client, entry),
-        Reader::Unavailable => Ok(MoveProvenance {
-            provenance_notice: Some(
-                "this instance does not advertise move provenance lookup".into(),
-            ),
-            ..Default::default()
-        }),
     }
 }
 
-// Remove this reader and its scan budget when support for servers explicitly
-// advertising copy_provenance_history_scan ends. A failed indexed query never invokes it.
+// Retire the bounded scan once the minimum supported server version includes the index.
 fn paged_move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<MoveProvenance> {
     let mut result = MoveProvenance::default();
     let mut budget = SearchBudget {

@@ -6,7 +6,7 @@ use brains_domain::{
     Revision, VaultPath,
 };
 use brains_ports::provenance::{
-    CoveredChain, CoveredHead, PathRange, Receipt, ReceiptPage, TransferKey,
+    ChainStart, CoveredChain, CoveredHead, PathRange, Receipt, ReceiptPage, TransferKey,
 };
 use brains_ports::{BlobStore, HeadStore, IndexStore, RevisionStore};
 use serde::{Deserialize, Serialize};
@@ -15,21 +15,38 @@ use serde::{Deserialize, Serialize};
 pub struct FileProvenance {
     pub head_revision: String,
     pub root_revision: Option<String>,
+    #[serde(default)]
+    pub reindex_required: bool,
     pub copied_from: Option<CopyProvenance>,
     pub moved_from: Option<String>,
     pub moved_to: Option<String>,
+}
+
+#[derive(Default)]
+struct Destination {
+    path: Option<String>,
+    reindex_required: bool,
 }
 
 fn readable_ranges(principal: &Principal) -> Vec<PathRange> {
     let mut ranges = Vec::new();
     for scope in &principal.scopes {
         let Some(prefix) = brains_domain::path::normalize_prefix(scope.prefix.as_deref()) else {
-            return vec![(String::new(), None)];
+            return vec![PathRange {
+                lower: String::new(),
+                upper: None,
+            }];
         };
         // Control characters are forbidden in logical paths. The first range
         // includes only the exact name, and the second includes its descendants.
-        ranges.push((prefix.to_owned(), Some(format!("{prefix}\u{1}"))));
-        ranges.push((format!("{prefix}/"), Some(format!("{prefix}0"))));
+        ranges.push(PathRange {
+            lower: prefix.to_owned(),
+            upper: Some(format!("{prefix}\u{1}")),
+        });
+        ranges.push(PathRange {
+            lower: format!("{prefix}/"),
+            upper: Some(format!("{prefix}0")),
+        });
     }
     ranges.sort();
     ranges.dedup();
@@ -44,39 +61,67 @@ impl<
 > Vault<H, R, B, I>
 {
     pub(crate) async fn index_committed_receipt(&self, revision: &Revision) -> DomainResult<()> {
-        let coverage = match &revision.parent {
-            None => CoveredChain {
-                chain: revision.revision.to_string(),
-                root: revision.revision.to_string(),
-            },
+        let previous = self.index.covered_chain(&revision.path).await?;
+        let id = revision.revision.as_str();
+        if previous.as_ref().is_some_and(|c| c.covers(id)) {
+            return Ok(());
+        }
+        let (chain, root, start, expected) = match &revision.parent {
+            None => (
+                id,
+                id,
+                Some(ChainStart {
+                    head: id,
+                    generation: revision.generation,
+                    previous: previous.as_ref(),
+                }),
+                id,
+            ),
             Some(parent) => {
-                let Some(coverage) = self
-                    .index
-                    .covered_chain(&revision.path, parent.as_str())
-                    .await?
+                let coverage = previous.as_ref().filter(|c| {
+                    c.covers(parent.as_str()) && c.generation + 1 == revision.generation
+                });
+                let Some((coverage, root)) = coverage.and_then(|c| Some((c, c.root.as_deref()?)))
                 else {
-                    // Imported and pre-index histories acquire coverage at explicit reindex.
-                    // Their lexical projections can still be published immediately.
-                    return Ok(());
+                    return Err(DomainError::IndexUnavailable(
+                        "move provenance is incomplete; reindex may be required".into(),
+                    ));
                 };
-                coverage
+                (coverage.chain.as_str(), root, None, parent.as_str())
             }
         };
         self.index
             .index_receipts(&ReceiptPage {
-                chain: coverage.chain,
+                path: &revision.path,
+                chain,
+                start,
                 receipts: Receipt::from_revision(revision)
                     .map(|r| (revision.generation, r))
                     .into_iter()
                     .collect(),
                 publish: Some(CoveredHead {
-                    path: revision.path.clone(),
-                    revision: revision.revision.to_string(),
+                    previous_head: expected,
+                    revision: id,
                     generation: revision.generation,
-                    root: coverage.root,
+                    root,
                 }),
             })
-            .await
+            .await?;
+        if self
+            .index
+            .covered_chain(&revision.path)
+            .await?
+            .is_some_and(|c| {
+                c.covers(id)
+                    || (c.chain == chain && c.root.is_some() && c.generation > revision.generation)
+            })
+        {
+            Ok(())
+        } else {
+            Err(DomainError::IndexUnavailable(
+                "move provenance is incomplete; reindex may be required".into(),
+            ))
+        }
     }
 
     pub async fn file_provenance(
@@ -98,40 +143,47 @@ impl<
         };
         let Some(coverage) = self
             .index
-            .covered_chain(path.as_str(), head.revision.as_str())
+            .covered_chain(path.as_str())
             .await?
+            .filter(|c| c.covers(head.revision.as_str()))
         else {
+            result.reindex_required = true;
             return Ok(result);
         };
-        let root = self
-            .load_revision(&HexId::from_hex(&coverage.root)?)
-            .await?;
+        let root_id = coverage
+            .root
+            .as_deref()
+            .expect("covered history has a root");
+        let root = self.load_revision(&HexId::from_hex(root_id)?).await?;
         if root.path != path.as_str() || root.parent.is_some() {
             return Err(DomainError::IndexUnavailable(
                 "unexpected indexed history root; run reindex".into(),
             ));
         }
-        result.root_revision = Some(coverage.root.clone());
+        result.root_revision = Some(root_id.to_owned());
         let ranges = readable_ranges(principal);
         if let Some(origin) = root.copied_from
             && principal.allows(AccessLevel::Read, &origin.path)
         {
-            if let Some(source) = self.current_head(&VaultPath::new(&origin.path)?).await?
-                && let Some(source_coverage) = self
-                    .index
-                    .covered_chain(&origin.path, source.head.revision.as_str())
-                    .await?
-            {
-                let key = TransferKey {
-                    source: &origin.path,
-                    revision: origin.revision.as_str(),
-                    operation: root.operation_id.as_str(),
-                };
-                let target = self
-                    .move_destination(principal, &key, &source.head, &source_coverage, &ranges)
-                    .await?;
-                if target.as_deref() == Some(path.as_str()) {
-                    result.moved_from = Some(origin.path.clone());
+            if let Some(source) = self.current_head(&VaultPath::new(&origin.path)?).await? {
+                let source_coverage = self.index.covered_chain(&origin.path).await?;
+                if let Some(source_coverage) =
+                    source_coverage.filter(|c| c.covers(source.head.revision.as_str()))
+                {
+                    let key = TransferKey {
+                        source: &origin.path,
+                        revision: origin.revision.as_str(),
+                        operation: root.operation_id.as_str(),
+                    };
+                    let target = self
+                        .move_destination(principal, &key, &source.head, &source_coverage, &ranges)
+                        .await?;
+                    result.reindex_required |= target.reindex_required;
+                    if target.path.as_deref() == Some(path.as_str()) {
+                        result.moved_from = Some(origin.path.clone());
+                    }
+                } else {
+                    result.reindex_required = true;
                 }
             }
             result.copied_from = Some(origin);
@@ -144,9 +196,11 @@ impl<
                     revision: parent.as_str(),
                     operation: trash.operation_id.as_str(),
                 };
-                result.moved_to = self
+                let target = self
                     .move_destination(principal, &key, &head, &coverage, &ranges)
                     .await?;
+                result.reindex_required |= target.reindex_required;
+                result.moved_to = target.path;
             }
         }
         Ok(result)
@@ -159,7 +213,7 @@ impl<
         source: &Head,
         coverage: &CoveredChain,
         ranges: &[PathRange],
-    ) -> DomainResult<Option<String>> {
+    ) -> DomainResult<Destination> {
         let candidates = self
             .index
             .matched_copies(key, &coverage.chain, source.generation, ranges)
@@ -167,7 +221,7 @@ impl<
         // Reused operation IDs can produce several copy roots. A truncated set
         // cannot establish a unique target. Read at most two authoritative HEADs.
         if candidates.len() > 2 {
-            return Ok(None);
+            return Ok(Destination::default());
         }
         let mut destination = None;
         for candidate in candidates {
@@ -179,18 +233,25 @@ impl<
             };
             let Some(target) = self
                 .index
-                .covered_chain(&candidate.path, current.head.revision.as_str())
+                .covered_chain(&candidate.path)
                 .await?
+                .filter(|c| c.covers(current.head.revision.as_str()))
             else {
-                return Ok(None);
+                return Ok(Destination {
+                    path: None,
+                    reindex_required: true,
+                });
             };
-            if target.root == candidate.revision {
+            if target.root.as_deref() == Some(&candidate.revision) {
                 if destination.is_some() {
-                    return Ok(None);
+                    return Ok(Destination::default());
                 }
                 destination = Some(candidate.path);
             }
         }
-        Ok(destination)
+        Ok(Destination {
+            path: destination,
+            reindex_required: false,
+        })
     }
 }

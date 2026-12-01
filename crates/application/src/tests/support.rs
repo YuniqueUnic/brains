@@ -80,13 +80,12 @@ impl IndexStore for FlakyIndex {
     async fn covered_chain(
         &self,
         path: &str,
-        head: &str,
     ) -> brains_domain::DomainResult<Option<brains_ports::provenance::CoveredChain>> {
-        self.inner.covered_chain(path, head).await
+        self.inner.covered_chain(path).await
     }
     async fn index_receipts(
         &self,
-        page: &brains_ports::provenance::ReceiptPage,
+        page: &brains_ports::provenance::ReceiptPage<'_>,
     ) -> brains_domain::DomainResult<()> {
         self.inner.index_receipts(page).await
     }
@@ -117,8 +116,12 @@ impl IndexStore for FlakyIndex {
         self.inner.upsert(projection).await
     }
 
-    async fn remove_path(&self, path: &str) -> brains_domain::DomainResult<()> {
-        self.inner.remove_path(path).await
+    async fn remove_path(
+        &self,
+        path: &str,
+        chain: Option<&str>,
+    ) -> brains_domain::DomainResult<()> {
+        self.inner.remove_path(path, chain).await
     }
 
     async fn scan_literal(

@@ -282,6 +282,7 @@ export namespace brains {
     }
     export interface FileProvenance {
         head_revision: string;
+        reindex_required: boolean;
         root_revision?: string;
         copied_from?: CopiedFrom;
         moved_from?: string;

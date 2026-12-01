@@ -229,28 +229,41 @@ impl IndexStore for D1Index {
     fn covered_chain(
         &self,
         path: &str,
-        head: &str,
     ) -> impl Future<Output = DomainResult<Option<CoveredChain>>> + Send {
         SendFuture::new(async move {
             let mut rows = self
-                .query::<CoveredChain>(
-                    "provenance coverage",
-                    provenance::COVERAGE,
-                    &[js_str(path), js_str(head)],
-                )
+                .query::<CoveredChain>("provenance coverage", provenance::COVERAGE, &[js_str(path)])
                 .await?;
             Ok(rows.pop())
         })
     }
 
-    fn index_receipts(&self, page: &ReceiptPage) -> impl Future<Output = DomainResult<()>> + Send {
+    fn index_receipts(
+        &self,
+        page: &ReceiptPage<'_>,
+    ) -> impl Future<Output = DomainResult<()>> + Send {
         SendFuture::new(async move {
+            if let Some(start) = &page.start {
+                self.execute(
+                    "start provenance chain",
+                    provenance::START,
+                    &[
+                        js_str(page.path),
+                        js_str(page.chain),
+                        js_str(start.head),
+                        js_num(start.generation),
+                        js_opt(start.previous.map(|c| c.chain.as_str())),
+                        js_opt(start.previous.map(|c| c.head.as_str())),
+                    ],
+                )
+                .await?;
+            }
             if !page.receipts.is_empty() {
                 let json = serde_json::to_string(&page.receipts).expect("receipts serialize");
                 self.execute(
                     "provenance receipts",
                     provenance::WRITE_RECEIPTS,
-                    &[js_str(&page.chain), js_str(&json)],
+                    &[js_str(page.chain), js_str(&json), js_str(page.path)],
                 )
                 .await?;
             }
@@ -259,11 +272,12 @@ impl IndexStore for D1Index {
                     "provenance watermark",
                     provenance::PUBLISH,
                     &[
-                        js_str(&head.path),
-                        js_str(&page.chain),
-                        js_str(&head.revision),
+                        js_str(page.path),
+                        js_str(page.chain),
+                        js_str(head.revision),
                         js_num(head.generation),
-                        js_str(&head.root),
+                        js_str(head.root),
+                        js_str(head.previous_head),
                     ],
                 )
                 .await?;
@@ -301,16 +315,17 @@ impl IndexStore for D1Index {
         brains_domain::FullTextSearch::Fts5
     }
 
-    fn remove_path(&self, path: &str) -> impl Future<Output = DomainResult<()>> + Send {
-        let path = path.to_owned();
+    fn remove_path(
+        &self,
+        path: &str,
+        chain: Option<&str>,
+    ) -> impl Future<Output = DomainResult<()>> + Send {
         SendFuture::new(async move {
-            // The files_ad trigger cascades the FTS row, links and tags.
-            self.execute(
-                "index remove",
-                "DELETE FROM files WHERE path = ?1",
-                &[js_str(&path)],
-            )
-            .await
+            let params = [js_str(path), js_opt(chain)];
+            self.execute("index remove", provenance::REMOVE_FILE, &params)
+                .await?;
+            self.execute("release provenance chain", provenance::RELEASE, &params)
+                .await
         })
     }
 

@@ -6,4 +6,5 @@ SELECT COALESCE(value ->> '$[1].target_revision', value ->> '$[1].revision'),
        COALESCE(value ->> '$[1].source', value ->> '$[1].path'),
        COALESCE(value ->> '$[1].source_revision', value ->> '$[1].parent_revision'),
        value ->> '$[1].operation'
-FROM json_each(?2) WHERE true ON CONFLICT(revision, chain) DO NOTHING;
+FROM json_each(?2) WHERE EXISTS
+    (SELECT 1 FROM provenance_coverage WHERE path = ?3 AND chain = ?1) ON CONFLICT(revision, chain) DO NOTHING;

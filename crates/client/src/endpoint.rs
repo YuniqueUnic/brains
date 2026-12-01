@@ -14,6 +14,7 @@ pub trait FileEndpoint {
         mutation: &FileMutation<'_>,
         operation: &str,
     ) -> ClientResult<MutationResult>;
+    fn history_index_covers(&self, expected: &Entry) -> ClientResult<bool>;
     fn repair_page_size(&self) -> ClientResult<usize>;
     fn repair_page(&self, cursor: Option<&str>, size: usize) -> ClientResult<ReindexPage>;
 
@@ -143,6 +144,13 @@ impl<T: Library + ?Sized> FileEndpoint for T {
         }
     }
 
+    fn history_index_covers(&self, expected: &Entry) -> ClientResult<bool> {
+        if self.capabilities()?.features.get("copy_provenance_index") != Some(&true) {
+            return Ok(true);
+        }
+        let view = self.file_provenance(&expected.path)?;
+        Ok(view.head_revision == expected.revision && view.root_revision.is_some())
+    }
     fn repair_page_size(&self) -> ClientResult<usize> {
         self.reindex_page_size(5)
     }
@@ -197,7 +205,7 @@ impl ProjectionRepair {
                     retry_after: None,
                 });
             }
-            if index.as_ref().is_some_and(matches) {
+            if index.as_ref().is_some_and(matches) && endpoint.history_index_covers(expected)? {
                 return Ok(());
             }
             let cursor = match &self.next {

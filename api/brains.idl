@@ -247,6 +247,7 @@ struct CopiedFrom {
 
 struct FileProvenance {
     string head_revision;
+    boolean reindex_required;
     @optional string root_revision;
     @optional CopiedFrom copied_from;
     @optional string moved_from;

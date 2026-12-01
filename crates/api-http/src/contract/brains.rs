@@ -482,6 +482,7 @@ pub mod brains {
     #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
     pub struct FileProvenance {
         pub head_revision: String,
+        pub reindex_required: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub root_revision: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -6721,6 +6722,7 @@ pub mod brains {
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_FileProvenance {
             pub head_revision: String,
+            pub reindex_required: bool,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub root_revision: Option<String>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6735,6 +6737,7 @@ pub mod brains {
             fn from(value: super::FileProvenance) -> Self {
                 Self {
                     head_revision: value.head_revision,
+                    reindex_required: value.reindex_required,
                     root_revision: value.root_revision,
                     copied_from: value.copied_from.map(|value| value.into()),
                     moved_from: value.moved_from,
@@ -6747,6 +6750,7 @@ pub mod brains {
             fn from(value: brains_FileProvenance) -> Self {
                 Self {
                     head_revision: value.head_revision,
+                    reindex_required: value.reindex_required,
                     root_revision: value.root_revision,
                     copied_from: value.copied_from.map(|value| value.into()),
                     moved_from: value.moved_from,
@@ -8950,6 +8954,7 @@ pub mod brains {
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_FileProvenance {
             pub head_revision: String,
+            pub reindex_required: bool,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub root_revision: Option<String>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8964,6 +8969,7 @@ pub mod brains {
             fn from(value: super::FileProvenance) -> Self {
                 Self {
                     head_revision: value.head_revision,
+                    reindex_required: value.reindex_required,
                     root_revision: value.root_revision,
                     copied_from: value.copied_from.map(|value| value.into()),
                     moved_from: value.moved_from,
@@ -8976,6 +8982,7 @@ pub mod brains {
             fn from(value: brains_FileProvenance) -> Self {
                 Self {
                     head_revision: value.head_revision,
+                    reindex_required: value.reindex_required,
                     root_revision: value.root_revision,
                     copied_from: value.copied_from.map(|value| value.into()),
                     moved_from: value.moved_from,

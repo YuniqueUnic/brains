@@ -608,12 +608,16 @@
           "moved_to": {
             "type": "string"
           },
+          "reindex_required": {
+            "type": "boolean"
+          },
           "root_revision": {
             "type": "string"
           }
         },
         "required": [
-          "head_revision"
+          "head_revision",
+          "reindex_required"
         ],
         "type": "object"
       },

@@ -252,6 +252,9 @@ where
                 path: path.as_str().to_owned(),
             });
         }
+        // Capture the incarnation before removing HEAD. A late purge must preserve
+        // the coverage of a path recreated under the same spelling.
+        let coverage = self.index.covered_chain(path.as_str()).await;
         match self.heads.remove(path, &stored.expected()).await? {
             CasOutcome::Committed => {}
             CasOutcome::PreconditionFailed => {
@@ -262,7 +265,14 @@ where
                 ));
             }
         }
-        let index_state = match self.index.remove_path(path.as_str()).await {
+        let cleanup = async {
+            let coverage = coverage?;
+            self.index
+                .remove_path(path.as_str(), coverage.as_ref().map(|c| c.chain.as_str()))
+                .await
+        }
+        .await;
+        let index_state = match cleanup {
             Ok(()) => IndexState::Ready,
             Err(_) => IndexState::Pending,
         };

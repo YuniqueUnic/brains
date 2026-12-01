@@ -565,6 +565,8 @@ import { xjson } from "xidl-typescript-codec";
 
                 head_revision: z.string(),
 
+                reindex_required: z.boolean(),
+
                 root_revision: z.string().nullish().transform((value) => value ?? undefined),
 
                 copied_from: CopiedFromSchema.nullish().transform((value) => value ?? undefined),

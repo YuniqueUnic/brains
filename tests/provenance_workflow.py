@@ -1,8 +1,12 @@
 """Real CLI and HTTP journeys for move provenance and archive index recovery."""
+from contextlib import closing
+from http.client import HTTPConnection, HTTPSConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
 import secrets
 import subprocess
+import threading
 import urllib.parse
 import urllib.request
 import uuid
@@ -22,6 +26,59 @@ def exercise_native_provenance(root):
     registry.chmod(0o600)
     with native_server(root, data, "indexed") as (base, owner):
         exercise_provenance(root, base, owner, scoped)
+
+
+def exercise_reader_selection(cli, base, token, source, target):
+    upstream = urllib.parse.urlsplit(base)
+    connection = HTTPSConnection if upstream.scheme == "https" else HTTPConnection
+    calls = []
+    advertised = False
+
+    class ReaderFixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def forward(self):
+            url = urllib.parse.urlsplit(self.path)
+            route = url.path.rsplit("/", 1)[-1]
+            calls.append(route)
+            with closing(connection(upstream.hostname, upstream.port, timeout=30)) as conn:
+                data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                conn.request(self.command, self.path, data, dict(self.headers))
+                res = conn.getresponse()
+                reply, status, media = res.read(), res.status, res.getheader("Content-Type")
+            if route == "capabilities":
+                caps = json.loads(reply)
+                if not advertised:
+                    caps["features"].pop("copy_provenance_index")
+                reply = json.dumps(caps).encode()
+            if route == "provenance" and advertised:
+                status = 503
+                reply = b'{"error":{"code":"INDEX_UNAVAILABLE","message":"fixture index offline"}}'
+            self.send_response(status)
+            self.send_header("Content-Type", media)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        do_GET = do_POST = forward
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), ReaderFixture) as proxy:
+        thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        try:
+            cli.remote("legacy-reader", f"http://127.0.0.1:{proxy.server_port}", token)
+            assert cli.stat("legacy-reader", source)["moved_to"] == target
+            assert "revisions" in calls and "provenance" not in calls, calls
+            calls.clear()
+            advertised = True
+            res = subprocess.run([str(cli.binary), "--profile", "legacy-reader", "stat", source, "--json"],
+                                 env=cli.env, capture_output=True, timeout=30)
+            assert res.returncode and b"fixture index offline" in res.stderr, res.stderr
+            assert "provenance" in calls and "revisions" not in calls, calls
+        finally:
+            proxy.shutdown()
+            thread.join()
 
 
 def exercise_provenance(root, base, owner, scoped):
@@ -95,26 +152,46 @@ def exercise_provenance(root, base, owner, scoped):
     assert not view(target).get("root_revision")
     new_head = request("PUT", "file", query={"path": target}, data=b"# Changed during repair\n",
                        headers={"Content-Type": "text/markdown", "If-Match": '"' + files[target][-1]["revision"] + '"'})
-    assert new_head["index_state"] == "ready"
+    assert new_head["index_state"] == "pending", new_head
+    edit = subprocess.run([str(cli.binary), "--profile", "provenance-owner", "put", target,
+                           "--if-revision", new_head["revision"]], input=b"# Second edit during repair\n",
+                          env=cli.env, capture_output=True, timeout=30)
+    assert edit.returncode == 0 and b"reindex may be required" in edit.stderr, edit.stderr
+    pending = cli.stat("provenance-owner", target)
+    assert "reindex may be required" in pending["provenance_notice"] and view(target)["reindex_required"]
     page = first
     while cursor := page.get("next_cursor"):
         page = request("POST", "maintenance/reindex", document={"cursor": cursor})
         assert not page["failed"], page
-    assert view(target)["head_revision"] == new_head["revision"]
+    repaired = view(target)
+    assert repaired["head_revision"] == pending["revision"] and not repaired["reindex_required"]
+    # The uncovered 35-revision path needed a continuation. Its covered rerun completes in one request.
+    rerun = request("POST", "maintenance/reindex", document={"limit": 1})
+    assert rerun["processed"] == 1 and not rerun["failed"], rerun
     assert cli.stat("provenance-owner", source)["moved_to"] == target
     assert cli.stat("provenance-owner", target)["moved_from"] == source
 
-    trash(target, new_head["revision"])
+    exercise_reader_selection(cli, base, owner, source, target)
+
+    trash(target, repaired["head_revision"])
     purge(target)
     fresh = create(target)
     assert not view(source).get("moved_to") and not view(target).get("moved_from")
     trash(target, fresh)
     purge(target)
+    # Purge a partially indexed incarnation between pages, then resume past the missing path.
+    replay(files[target])
+    half = request("POST", "maintenance/reindex", document={"limit": 1})
+    assert half["processed"] == 0 and half["next_cursor"], half
+    trash(target, files[target][-1]["revision"])
+    purge(target)
+    after_purge = request("POST", "maintenance/reindex", document={"cursor": half["next_cursor"]})
+    assert not after_purge["failed"] and not view(source).get("moved_to"), after_purge
     replay(files[target][:2])
     run("reindex", "--all-pages")
     assert view(target)["root_revision"] == files[target][0]["revision"] and view(source)["moved_to"] == target
     run("restore", source, "--revision", files[source][0]["revision"], "--if-revision", files[source][-1]["revision"])
-    assert view(target)["moved_from"] == source
+    assert view(target)["moved_from"] == source and not view(source).get("moved_to")
 
     a, b, c = ("lineage/" + name + ".md" for name in "abc")
     pin = create(a)
@@ -132,6 +209,19 @@ def exercise_provenance(root, base, owner, scoped):
     trash(old, revision, operation)
     assert not view(old).get("moved_to") and all(not view(dest).get("moved_from") for dest in (public, hidden))
     assert view(old, scoped)["moved_to"] == public and view(public, scoped)["moved_from"] == old
+
+    # Three earlier copy roots must not consume the candidate limit after their paths are recreated.
+    old, dest = "retained/source.md", "retained/z-valid.md"
+    revision, operation = create(old), uuid.uuid4().hex
+    for candidate in ["retained/a.md", "retained/b.md", "retained/c.md", dest]:
+        copied = request("POST", "copy", document={"source": old, "target": candidate,
+                         "expected_source_revision": revision, "operation_id": operation})
+        if candidate != dest:
+            trash(candidate, copied["target_revision"])
+            purge(candidate)
+            create(candidate)
+    trash(old, revision, operation)
+    assert view(old)["moved_to"] == dest and view(dest)["moved_from"] == old
 
     old, hidden = "visible/out.md", "visible-extra/out.md"
     create(old)

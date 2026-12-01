@@ -162,16 +162,15 @@ pub trait IndexStore {
     /// parser at the same generation, must never overwrite a newer row.
     fn upsert(&self, projection: &FileProjection) -> impl Future<Output = DomainResult<()>> + Send;
 
-    /// Get the indexed chain and root for this exact authoritative HEAD.
+    /// Read the active chain, including an unfinished initial rebuild, for a path.
     fn covered_chain(
         &self,
         path: &str,
-        head: &str,
     ) -> impl Future<Output = DomainResult<Option<crate::provenance::CoveredChain>>> + Send;
     /// Store a page of immutable receipts before publishing its optional watermark.
     fn index_receipts(
         &self,
-        page: &crate::provenance::ReceiptPage,
+        page: &crate::provenance::ReceiptPage<'_>,
     ) -> impl Future<Output = DomainResult<()>> + Send;
     /// Return up to three visible copy roots paired with a trash in the covered source chain.
     fn matched_copies(
@@ -185,7 +184,11 @@ pub trait IndexStore {
     /// Drop the listing and search projection of one path (permanent delete): file row,
     /// FTS entry, links and tags. Missing path is fine — purge is idempotent
     /// at the index layer.
-    fn remove_path(&self, path: &str) -> impl Future<Output = DomainResult<()>> + Send;
+    fn remove_path(
+        &self,
+        path: &str,
+        chain: Option<&str>,
+    ) -> impl Future<Output = DomainResult<()>> + Send;
 
     /// One bounded literal window (design §10.3). Rows are ordered by path;
     /// `prefix` selects the exact path and its descendants; `None` = whole vault.

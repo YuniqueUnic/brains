@@ -152,12 +152,14 @@ async fn query<T>(
     Ok(result)
 }
 impl IndexStore for TursoIndex {
-    async fn covered_chain(&self, path: &str, head: &str) -> DomainResult<Option<CoveredChain>> {
+    async fn covered_chain(&self, path: &str) -> DomainResult<Option<CoveredChain>> {
         let conn = self.conn.lock().await;
-        let mut rows = query(&conn, provenance::COVERAGE, [path, head], |row| {
+        let mut rows = query(&conn, provenance::COVERAGE, [path], |row| {
             Ok(CoveredChain {
                 chain: row.get(0)?,
-                root: row.get(1)?,
+                head: row.get(1)?,
+                generation: row.get(2)?,
+                root: row.get(3)?,
             })
         })
         .await
@@ -165,11 +167,26 @@ impl IndexStore for TursoIndex {
         Ok(rows.pop())
     }
 
-    async fn index_receipts(&self, page: &ReceiptPage) -> DomainResult<()> {
+    async fn index_receipts(&self, page: &ReceiptPage<'_>) -> DomainResult<()> {
         let conn = self.conn.lock().await;
+        if let Some(start) = &page.start {
+            conn.execute(
+                provenance::START,
+                params![
+                    page.path,
+                    page.chain,
+                    start.head,
+                    start.generation,
+                    start.previous.map(|c| c.chain.as_str()),
+                    start.previous.map(|c| c.head.as_str())
+                ],
+            )
+            .await
+            .map_err(index_err)?;
+        }
         if !page.receipts.is_empty() {
             let json = serde_json::to_string(&page.receipts).expect("receipts serialize");
-            conn.execute(provenance::WRITE_RECEIPTS, [page.chain.as_str(), &json])
+            conn.execute(provenance::WRITE_RECEIPTS, [page.chain, &json, page.path])
                 .await
                 .map_err(index_err)?;
         }
@@ -177,11 +194,12 @@ impl IndexStore for TursoIndex {
             conn.execute(
                 provenance::PUBLISH,
                 params![
-                    head.path.as_str(),
-                    page.chain.as_str(),
-                    head.revision.as_str(),
+                    page.path,
+                    page.chain,
+                    head.revision,
                     head.generation,
-                    head.root.as_str()
+                    head.root,
+                    head.previous_head
                 ],
             )
             .await
@@ -224,11 +242,12 @@ impl IndexStore for TursoIndex {
     fn full_text_search(&self) -> FullTextSearch {
         Self::FULL_TEXT_SEARCH
     }
-    async fn remove_path(&self, path: &str) -> DomainResult<()> {
-        self.conn
-            .lock()
+    async fn remove_path(&self, path: &str, chain: Option<&str>) -> DomainResult<()> {
+        let conn = self.conn.lock().await;
+        conn.execute(provenance::REMOVE_FILE, params![path, chain])
             .await
-            .execute("DELETE FROM files WHERE path = ?1", [path])
+            .map_err(index_err)?;
+        conn.execute(provenance::RELEASE, params![path, chain])
             .await
             .map_err(index_err)?;
         Ok(())
