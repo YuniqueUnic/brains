@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { brains as sdk } from './sdk/brains.client.ts';
-import { Conflict, Forbidden, Gone, HeadGone, HeadNotFound, NotFound, NotModified, PreconditionFailed, UnprocessableEntity } from './sdk/brains.errors.ts';
+import { API_VERSION, API_VERSION_HEADER } from './sdk/api-version.ts';
+import { models } from './sdk/brains.iface.zod.ts';
+import { BadRequest, Conflict, Forbidden, Gone, HeadBadRequest, HeadGone, HeadNotFound, INVALID_API_VERSION, NotFound, NotModified, PreconditionFailed, RETIRED_API_VERSION, UnprocessableEntity } from './sdk/brains.errors.ts';
+import type { FetchLike } from 'xidl-typescript-client';
 
 const origin = process.env.BRAINS_TEST_ORIGIN!;
 const token = process.env.BRAINS_TEST_TOKEN!;
 assert(origin && token, 'run with tests/http-sdk/run.sh');
 const api = `${origin}/api/v1`;
 const authorization = `Bearer ${token}`;
-const files = new sdk.FilesClient(api, { headers: { Authorization: authorization } });
+const pinnedFetch: FetchLike = async (url, init) => {
+  assert.equal(new Headers(init?.headers).get(API_VERSION_HEADER), API_VERSION);
+  const response = await fetch(url, init);
+  assert.equal(response.headers.get(API_VERSION_HEADER), API_VERSION);
+  assert(response.headers.get('Vary')?.toLowerCase().split(',').map(s => s.trim()).includes(API_VERSION_HEADER.toLowerCase()));
+  return response;
+};
+const files = new sdk.FilesClient(api, { fetch: pinnedFetch, headers: { Authorization: authorization } });
 const bytes = (text: string) => new TextEncoder().encode(text);
 const digest = (body: Uint8Array) => createHash('sha256').update(body).digest('hex');
 const path = 'ts-sdk/a.md';
@@ -24,6 +34,7 @@ assert.equal(etag1, `"${revision1}"`);
 assert(etag1);
 const meta = await files.get_file(path, 'meta', undefined);
 assert(meta.kind === 'Json');
+assert(models.brains.EntrySchema.safeParse(meta.value).success);
 assert.equal(meta.value.revision, revision1);
 assert.equal(meta.value.sha256, digest(original));
 assert.equal(meta.etag, etag1);
@@ -148,7 +159,7 @@ await assert.rejects(files.head_file(path),
 
 // Archive HTTP optionals must parse without turning missing values into null
 // or strings. Storage/portable archives keep the domain record's own encoding.
-const archives = new sdk.ArchivesClient(api, { headers: { Authorization: authorization } });
+const archives = new sdk.ArchivesClient(api, { fetch: pinnedFetch, headers: { Authorization: authorization } });
 const firstRecord = await archives.archive_revision(path, revision1);
 assert.equal(firstRecord.parent, undefined);
 assert.equal(firstRecord.content?.executable, true);
@@ -212,7 +223,7 @@ const pipeNext = await files.list_files({ source: 'index', prefix: 'ts-sdk/pipe/
 assert.equal(pipeNext.items[0].path, 'ts-sdk/pipe/c.md');
 
 // A cookie-authenticated mutation requires Origin and the session's CSRF token.
-const login = await new sdk.SessionsClient(api, { headers: { Origin: origin } }).login(authorization);
+const login = await new sdk.SessionsClient(api, { fetch: pinnedFetch, headers: { Origin: origin } }).login(authorization);
 const caps = await files.capabilities();
 assert.match(caps.build_version, /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)? \(git (?:[0-9a-f]{7,12}|unknown)(?:-dirty)?\)$/);
 assert.equal(login.set_cookie?.includes('; Secure'), caps.runtime !== 'local-rust');
@@ -222,20 +233,43 @@ assert(cookie);
 assert(cookie.startsWith('brains_session='));
 assert(csrf);
 assert(login.set_cookie?.includes('HttpOnly'));
-const current = await new sdk.SessionsClient(api, { headers: { Cookie: cookie } }).current();
+const current = await new sdk.SessionsClient(api, { fetch: pinnedFetch, headers: { Cookie: cookie } }).current();
 assert.equal(current.actor, login.return.actor);
 assert.equal(current.csrf_token, csrf);
-const noCsrfFiles = new sdk.FilesClient(api, { headers: { Cookie: cookie, Origin: origin } });
+const noCsrfFiles = new sdk.FilesClient(api, { fetch: pinnedFetch, headers: { Cookie: cookie, Origin: origin } });
 const cookieBody = bytes('cookie write');
 await assert.rejects(noCsrfFiles.put_file('ts-sdk/cookie.md', undefined, '*', undefined,
   digest(cookieBody), undefined, 'text/markdown', cookieBody),
   error => error instanceof Forbidden && error.status === 403);
 const cookieHeaders = { Cookie: cookie, Origin: origin, 'X-CSRF-Token': csrf };
-const cookieFiles = new sdk.FilesClient(api, { headers: cookieHeaders });
+const cookieFiles = new sdk.FilesClient(api, { fetch: pinnedFetch, headers: cookieHeaders });
 const cookieCreated = await cookieFiles.put_file('ts-sdk/cookie.md', undefined, '*', undefined,
   digest(cookieBody), undefined, 'text/markdown', cookieBody);
 assert.equal(cookieCreated.return.created, true);
-const logout = await new sdk.SessionsClient(api, { headers: cookieHeaders }).logout();
+const logout = await new sdk.SessionsClient(api, { fetch: pinnedFetch, headers: cookieHeaders }).logout();
 assert.equal(logout.return.ok, true);
 assert(logout.set_cookie?.includes('Max-Age=0'));
+if (process.env.BRAINS_DATED_FIXTURE) {
+  for (const date of ['unknown', process.env.BRAINS_TEST_RETIRED_DATE!]) {
+    const invalid = date === 'unknown';
+    const code = invalid ? INVALID_API_VERSION : RETIRED_API_VERSION;
+    const rejectedFetch: FetchLike = async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get(API_VERSION_HEADER), API_VERSION);
+      headers.set(API_VERSION_HEADER, date);
+      const result = await fetch(process.env.BRAINS_DATED_FIXTURE + '/api/v1/date/notes', { ...init, headers });
+      assert.equal(result.headers.get(API_VERSION_HEADER), null);
+      return result;
+    };
+    const rejectedFiles = new sdk.FilesClient(api, { fetch: rejectedFetch });
+    const rejectedSessions = new sdk.SessionsClient(api, { fetch: rejectedFetch });
+    const bodyError = (error: unknown) => error instanceof (invalid ? BadRequest : Gone)
+      && error.error.code === code && Boolean(error.error.request_id);
+    await assert.rejects(rejectedFiles.capabilities(), bodyError);
+    await assert.rejects(rejectedSessions.current(), bodyError);
+    await assert.rejects(rejectedFiles.head_file('example.md'), error =>
+      error instanceof (invalid ? HeadBadRequest : HeadGone) && error.code === code);
+  }
+  console.log('PASS generated TypeScript SDK: typed 400/410 and bodyless HEAD from the dated fixture');
+}
 console.log('PASS generated TypeScript SDK: upload/read/preview/commit/history/copy/move/422-without-mutation/restore/trash/purge/archive-replay/executable/pipe-cursor/session/CSRF');

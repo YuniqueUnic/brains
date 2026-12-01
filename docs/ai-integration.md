@@ -4,6 +4,10 @@
 > deploy against a Brains instance. Human-oriented docs live in
 > [README.md](../README.md) and [docs/runbook.md](runbook.md).
 
+## HTTP contract date
+
+Remote clients can send `Brains-Version: 2026-12-01` on every API request. Headerless calls keep the initial contract, including after a later date ships. The server echoes the selected date on success, 304, authentication failures and quota failures. An invalid or unknown date yields 400 `INVALID_API_VERSION`. A retired date yields 410 `RETIRED_API_VERSION`. For HEAD, read `X-Brain-Error-Code` from the headers. The remote CLI, web app, MCP bridge and generated SDKs pin their shipped contract automatically. The server's `api_version` capability still identifies the `/api/v1` protocol family. [HTTP contract and field evolution](../api/README.md)
+
 ## What Brains is (one paragraph)
 
 Brains is a versioned document store with plain-file semantics: every save

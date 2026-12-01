@@ -6,6 +6,7 @@ import concurrent.futures
 import copy
 import json
 import os
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
@@ -13,10 +14,13 @@ import urllib.request
 BASE = os.environ["BRAINS_BASE_URL"]
 OWNER = os.environ["BRAINS_E2E_TOKEN"]
 READER = os.environ["BRAINS_E2E_READER_TOKEN"]
+CATALOG = json.loads((Path(__file__).resolve().parents[1] / "api/versions.json").read_text())
+VERSION_HEADER = CATALOG["header"]
+API_DATE = CATALOG["versions"][-1]["date"]
 
 
 def request(method, path, body=None, token=OWNER, headers=None):
-    prepared = {"Authorization": "Bearer " + token, **(headers or {})}
+    prepared = {"Authorization": "Bearer " + token, VERSION_HEADER: API_DATE, **(headers or {})}
     if isinstance(body, dict):
         body = json.dumps(body).encode()
         prepared["Content-Type"] = "application/json"
@@ -29,6 +33,14 @@ def request(method, path, body=None, token=OWNER, headers=None):
         response = error
     with response:
         data = response.read()
+        if path.startswith("/api/"):
+            selected = API_DATE if prepared[VERSION_HEADER] == API_DATE else None
+            assert response.headers.get(VERSION_HEADER) == selected, (path, response.status)
+            vary = {item.strip().lower() for field in response.headers.get_all("Vary", [])
+                    for item in field.split(",")}
+            assert VERSION_HEADER.lower() in vary
+        if method == "HEAD" and response.status == 429:
+            assert not data and response.headers["X-Brain-Error-Code"] == "QUOTA_EXHAUSTED"
         value = (
             json.loads(data)
             if data and "application/json" in response.headers.get("Content-Type", "")
@@ -212,6 +224,9 @@ report = save(
     )
 )
 assert request("GET", "/api/v1/file?path=resource-proof.md")[0] == 429
+assert request("HEAD", "/api/v1/file?path=resource-proof.md")[0] == 429
+status, error = request("GET", "/api/v1/file?path=resource-proof.md", headers={VERSION_HEADER: "unknown"})
+assert status == 400 and error["error"]["code"] == CATALOG["errors"]["invalid"]
 assert request("GET", "/api/v1/session")[0] == 200
 assert request("GET", "/api/v1/capabilities")[0] == 200
 assert request("GET", "/healthz")[0] == 200

@@ -16,8 +16,9 @@ use brains_application::Vault;
 use brains_domain::{AccessLevel, Capabilities, CursorSigner, Limits};
 
 use axum::response::IntoResponse;
+use brains_api_http::routes::{IngressRequest, with_ingress};
+use brains_api_http::versioning::is_api_path;
 use security::EnvSecurity;
-use tower::Service;
 use worker::{Context, Env, HttpRequest};
 
 type WorkerVault = Vault<R2ContentStore, R2ContentStore, R2ContentStore, D1Index>;
@@ -199,7 +200,10 @@ async fn fetch(req: HttpRequest, env: Env, ctx: Context) -> Result<FetchResponse
     // consumer. Disconnecting it never replays an operation or interrupts its
     // commit/acknowledgement boundary while waitUntil remains alive.
     ctx.wait_until(async move {
-        let result = serve(req, env).await;
+        let result = with_ingress(req.map(axum::body::Body::new), move |request| {
+            serve(request, env.clone())
+        })
+        .await;
         let _ = send.send(result);
     });
     receive
@@ -207,11 +211,12 @@ async fn fetch(req: HttpRequest, env: Env, ctx: Context) -> Result<FetchResponse
         .map_err(|_| worker::Error::RustError("request execution was terminated".into()))?
 }
 
-async fn serve(req: HttpRequest, env: Env) -> Result<FetchResponse, worker::Error> {
+async fn serve(ingress: IngressRequest, env: Env) -> Result<FetchResponse, worker::Error> {
+    let req = ingress.request();
     let path = req.uri().path().to_owned();
     // /api, /api/* and /healthz are answered by the shared axum router
     // (healthz lives there too); anything else belongs to Static Assets.
-    if !path.starts_with("/api/") && path != "/api" && path != "/healthz" {
+    if !is_api_path(&path) && path != "/healthz" {
         return Ok(axum::http::StatusCode::NOT_FOUND.into_response());
     }
     // Liveness does not read configuration, D1, R2 or the usage ledger.
@@ -256,12 +261,11 @@ async fn serve(req: HttpRequest, env: Env) -> Result<FetchResponse, worker::Erro
             // A bounded primary-key security lookup is necessary for revocation.
             // Rejected requests do not enter the application ledger or providers.
             let id = brains_domain::HexId::generate().as_str().to_owned();
-            return Ok(match error {
-                brains_domain::DomainError::Forbidden(message) => {
-                    brains_api_http::error::forbidden(message, &id)
-                }
-                error => brains_api_http::error::unauthorized(error.to_string(), &id),
-            });
+            return Ok(brains_api_http::error::authorization(
+                req.method(),
+                error,
+                &id,
+            ));
         }
     };
     let state = match build_state(&env, security, allowed_origins, accounting).await {
@@ -294,10 +298,7 @@ async fn serve(req: HttpRequest, env: Env) -> Result<FetchResponse, worker::Erro
         return Ok(resource_error(error, head_request));
     }
     let budget = state.vault.resources.clone();
-    let mut router = brains_api_http::routes::build_router(state);
-    // `Router::call` is infallible: it resolves to the §11.3 error mapping
-    // inside the shared axum layer.
-    let response = router.call(req).await;
+    let response = ingress.dispatch(state).await;
     if let Some(budget) = &budget
         && let Err(error) = budget.flush_accounting().await
     {

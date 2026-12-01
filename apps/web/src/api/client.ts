@@ -1,5 +1,6 @@
 import { demoApi } from "./demo";
 import type { brains } from "../../../../sdk/typescript/brains";
+import { API_VERSION, API_VERSION_HEADER } from "../../../../sdk/typescript/api-version";
 
 /**
  * HTTP transport for the web app (design §22.4): one module owns URLs,
@@ -157,17 +158,22 @@ export function setCsrfToken(token: string | null): void {
   csrfToken = token;
 }
 
-async function request<T>(path: string, init: RequestInit): Promise<T> {
+function fetchApi(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
+  headers.set(API_VERSION_HEADER, API_VERSION);
   const method = (init.method ?? "GET").toUpperCase();
   if (csrfToken && method !== "GET" && method !== "HEAD") {
     headers.set("X-CSRF-Token", csrfToken);
   }
-  const response = await fetch(`/api/v1${path}`, {
+  return fetch(`/api/v1${path}`, {
     ...init,
     headers,
     credentials: "same-origin",
   });
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
+  const response = await fetchApi(path, init);
   if (response.status === 204) return undefined as T;
   const text = await response.text();
   let body: unknown = undefined;
@@ -360,13 +366,7 @@ const httpApi = {
   },
 
   async readRaw(path: string, signal?: AbortSignal): Promise<FileSnapshot> {
-    const response = await fetch(
-      `/api/v1/file?path=${encodeURIComponent(path)}`,
-      {
-        credentials: "same-origin",
-        signal,
-      },
-    );
+    const response = await fetchApi(`/file?path=${encodeURIComponent(path)}`, { signal });
     if (!response.ok) throw await errorFrom(response);
     const etag = response.headers.get("ETag") ?? "";
     const mediaType = response.headers.get("X-Brain-Media-Type") ?? "application/octet-stream";
@@ -493,10 +493,7 @@ const httpApi = {
   },
 
   async readRevisionRaw(path: string, revision: string): Promise<Uint8Array> {
-    const response = await fetch(
-      `/api/v1/revision?path=${encodeURIComponent(path)}&revision=${revision}`,
-      { credentials: "same-origin" },
-    );
+    const response = await fetchApi(`/revision?path=${encodeURIComponent(path)}&revision=${revision}`);
     if (!response.ok) throw await errorFrom(response);
     return new Uint8Array(await response.arrayBuffer());
   },

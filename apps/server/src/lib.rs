@@ -137,13 +137,7 @@ where
         .map_err(|e| format!("cannot bind {addr}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
     let (state, plaintext, token_new) = configured_state(&config, config.seed_templates)?;
-    // build_router owns the body limit (from limits) and the JSON fallbacks;
-    // here we only attach the outer JSON 404 for the no-SPA profile.
     let router = routes::build_router(state);
-    let router = match config.web_dist {
-        Some(_) => router,
-        None => router.fallback(brains_api_http::error::api_not_found),
-    };
     if config.token.is_none() {
         if token_new {
             eprintln!("brains-server: generated root token (also stored in auth.json):");

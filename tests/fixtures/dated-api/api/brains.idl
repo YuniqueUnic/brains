@@ -1,0 +1,22 @@
+#include "versions.idl"
+
+module brains {
+struct Note {
+    string text;
+    @added(Versions::v2099_01_01) @optional string label;
+};
+struct Receipt {
+    string text;
+    uint32 writes;
+    @added(Versions::v2099_01_01) @optional string label;
+};
+@http(422)
+exception EditRejected {
+    string reason;
+    @added(Versions::v2099_01_01) @optional string label;
+};
+interface Notes {
+    @post(path = "/date/notes")
+    Receipt save(@flatten in Note note) raises(EditRejected);
+};
+};

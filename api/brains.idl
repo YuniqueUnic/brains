@@ -26,6 +26,8 @@
 // models neither and clients attach credentials out of band.
 // ---------------------------------------------------------------------------
 
+#include "versions.idl"
+
 module brains {
 
 struct ErrorDetail {
@@ -583,24 +585,25 @@ struct SearchQuery {
 // ETags; `*` on If-None-Match means create-only. `X-Operation-ID` correlates
 // revisions with client operations; retries still require a matching ETag.
 
+// Every operation exposes the dated selector's BadRequest and Gone errors. HEAD uses their header-only forms.
 // Auth is enforced by middleware (Bearer or session cookie; CSRF for
 // cookie-driven mutations), so the interface declares no scheme.
 @no_security
 interface Files {
     @get(path = "/files/provenance")
     FileProvenance file_provenance(@query string path)
-        raises(BadRequest, Forbidden, NotFound, ServiceUnavailable, Internal, QuotaExceeded);
+        raises(BadRequest, Forbidden, NotFound, Gone, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Instance capabilities and limits.
     @get(path = "/capabilities")
-    Capabilities capabilities();
+    Capabilities capabilities() raises(BadRequest, Gone);
 
     @get(path = "/resources")
-    ResourceReport resource_status() raises(Forbidden, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
+    ResourceReport resource_status() raises(BadRequest, Forbidden, Gone, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
 
     @put(path = "/resources/settings")
     ResourceReport update_resource_settings(@flatten in ResourceSettingsInput body)
-        raises(BadRequest, Forbidden, PreconditionFailed, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
+        raises(BadRequest, Forbidden, Gone, PreconditionFailed, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
 
     @post(path = "/files/convert")
     ConversionResult convert_document(@flatten in ConversionInput body)
@@ -615,7 +618,7 @@ interface Files {
     // tag/kind filters and updated_desc order. Cursors are opaque + signed:
     // echo them back unchanged or the server answers 400.
     @post(path = "/files/query")
-    FilePage list_files(@flatten in ListFilesQuery body) raises(BadRequest, Forbidden, ServiceUnavailable, Internal, QuotaExceeded);
+    FilePage list_files(@flatten in ListFilesQuery body) raises(BadRequest, Forbidden, Gone, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Create or conditionally replace one file's exact bytes (design §8.2).
     // Raw body = application/octet-stream; text media types are declared via
@@ -672,7 +675,7 @@ interface Files {
         @query string path,
         @header @rename("If-Match") @optional string if_match,
         @header @rename("X-Operation-ID") @optional string operation_id
-    ) raises(BadRequest, Forbidden, NotFound, Conflict, PreconditionRequired, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, NotFound, Gone, Conflict, PreconditionRequired, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Patch text in place. Dry-run previews the same edits without changing
     // HEAD; committed contains the new mutation only after a successful write.
@@ -716,7 +719,7 @@ interface Files {
 
     // Literal substring, explicit backend FTS syntax, or natural-language hybrid search.
     @post(path = "/search")
-    SearchPage search(@flatten in SearchQuery body) raises(BadRequest, Forbidden, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
+    SearchPage search(@flatten in SearchQuery body) raises(BadRequest, Forbidden, Gone, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Wiki-link graph induced by [[links]] in stored text. Pages are fixed
     // at 50 rows; `cursor` walks the rest.
@@ -725,7 +728,7 @@ interface Files {
         @query string path,
         @query @rename("direction") @optional string direction,
         @query @optional string cursor
-    ) raises(BadRequest, Forbidden, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, Gone, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Copy: create target from a source revision; source stays live. A
     // partially failed transfer answers TransferConflict (409) whose body
@@ -748,22 +751,22 @@ interface Files {
         @query string path,
         @query string from,
         @query string to
-    ) raises(BadRequest, Forbidden, NotFound, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, NotFound, Gone, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Paged index rebuild from authoritative storage (safe anytime).
     @post(path = "/maintenance/reindex")
     ReindexPage reindex(
         @flatten in ReindexRequest body
-    ) raises(BadRequest, Forbidden, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, Gone, ServiceUnavailable, Internal, QuotaExceeded);
 
     @post(path = "/maintenance/semantic/reconcile")
     SemanticReconcileResult reconcile_semantic(@flatten in SemanticReconcileRequest body)
-        raises(BadRequest, Forbidden, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
+        raises(BadRequest, Forbidden, Gone, NotImplemented, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Reserved server-side consistency check; answers 501 until delivered
     // (design §22.5).
     @post(path = "/maintenance/validate")
-    void validate() raises(NotImplemented, QuotaExceeded);
+    void validate() raises(BadRequest, Gone, NotImplemented, QuotaExceeded);
 };
 
 // Authentication and cookie mutation protection share Files middleware.
@@ -773,21 +776,21 @@ interface Archives {
     // absent; immutable storage records are converted at the service boundary.
     @get(path = "/maintenance/archive/revision")
     ArchiveRevision archive_revision(@query string path, @query string revision)
-        raises(BadRequest, Forbidden, NotFound, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
+        raises(BadRequest, Forbidden, NotFound, Gone, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
 
     @post(path = "/maintenance/archive/revision")
     ArchiveRevision import_archive_revision(@flatten in ArchiveRevision body)
-        raises(BadRequest, Forbidden, PreconditionFailed, PayloadTooLarge, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
+        raises(BadRequest, Forbidden, Gone, PreconditionFailed, PayloadTooLarge, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
 
     @put(path = "/maintenance/archive/blob")
     ArchiveBlobStored import_archive_blob(
         @query string path, @query string revision, in sequence<octet> body
-    ) raises(BadRequest, Forbidden, NotFound, PayloadTooLarge, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, NotFound, Gone, PayloadTooLarge, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
 
     // Publish exactly one source generation with CAS; reindex after replay.
     @post(path = "/maintenance/archive/head")
     ArchivePublished import_archive_head(@query string path, @query string revision)
-        raises(BadRequest, Forbidden, NotFound, PreconditionFailed, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
+        raises(BadRequest, Forbidden, NotFound, Gone, PreconditionFailed, UnprocessableEntity, ServiceUnavailable, Internal, QuotaExceeded);
 
 };
 
@@ -802,26 +805,26 @@ interface Sessions {
     Session login(
         @header string authorization,
         @header @rename("Set-Cookie") @optional out string set_cookie
-    ) raises(BadRequest, Forbidden, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, Gone, Internal, QuotaExceeded);
 
     @get(path = "/session")
-    Session current();
+    Session current() raises(BadRequest, Gone);
 
     @delete(path = "/session")
     OkResult logout(
         @header @rename("Set-Cookie") @optional out string set_cookie
-    ) raises(Forbidden, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, Gone, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
 
     @post(path = "/session/revoke")
     OkResult revoke_all(
         @header @rename("Set-Cookie") @optional out string set_cookie
-    ) raises(Forbidden, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, Gone, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
 
     @post(path = "/token/rotate")
     OkResult rotate_token(
         @body TokenRotationInput input,
         @header @rename("Set-Cookie") @optional out string set_cookie
-    ) raises(BadRequest, Forbidden, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
+    ) raises(BadRequest, Forbidden, Gone, PreconditionFailed, ServiceUnavailable, Internal, QuotaExceeded);
 };
 
 };

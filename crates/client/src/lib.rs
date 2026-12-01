@@ -73,6 +73,10 @@ impl BrainClient {
         };
         let response = request
             .header(reqwest::header::AUTHORIZATION, self.auth())
+            .header(
+                brains_sdk::API_VERSION_HEADER,
+                brains_sdk::FilesClient::API_VERSION,
+            )
             .send()
             .map_err(ClientError::http_io)?;
         let status = response.status().as_u16();

@@ -37,7 +37,9 @@ impl<H: Head, R: Rev, B: Blob, I: Idx> Clone for FilesService<H, R, B, I> {
 
 #[async_trait::async_trait]
 impl<H: Head, R: Rev, B: Blob, I: Idx> contract::Files for FilesService<H, R, B, I> {
-    async fn capabilities(&self) -> ::xidl_rust_axum::Result<contract::Capabilities> {
+    async fn capabilities(
+        &self,
+    ) -> Result<contract::Capabilities, contract::FilesCapabilitiesError> {
         let mut caps = capabilities_dto(&self.state);
         if let Some(budget) = &self.state.vault.resources {
             use brains_domain::resources::UsageEvidence::{Bounded, Estimated};

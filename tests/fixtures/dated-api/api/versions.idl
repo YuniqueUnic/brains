@@ -1,0 +1,13 @@
+// Generated from api/versions.json by scripts/gen-api.sh. DO NOT EDIT.
+@version(in = "header", name = "Brains-Version")
+enum Versions {
+    @rename("2026-12-01") v2026_12_01,
+    @rename("2098-01-01") v2098_01_01,
+    @rename("2099-01-01") v2099_01_01,
+};
+
+module brains {
+    const string API_VERSION_HEADER = "Brains-Version";
+    const string INVALID_API_VERSION = "INVALID_API_VERSION";
+    const string RETIRED_API_VERSION = "RETIRED_API_VERSION";
+};
