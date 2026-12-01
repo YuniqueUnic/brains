@@ -15,6 +15,14 @@ pub struct SemanticCandidates {
     pub complete: bool,
 }
 
+/// A revision excluded from a native model space, visible to whole-vault administrators.
+pub struct SkippedRevision {
+    pub model_id: String,
+    pub path: String,
+    pub revision: String,
+    pub reason: String,
+}
+
 /// Background processing can remove stale sources without publishing new ones.
 #[derive(Clone, Copy)]
 pub enum SemanticWork {
@@ -38,5 +46,14 @@ pub trait SemanticRetriever: Send + Sync {
     fn retry_failed(&self, limit: usize) -> BoxFuture<'_, DomainResult<usize>>;
     fn background_work(&self) -> SemanticWork;
     fn reconcile(&self, work: SemanticWork, limit: usize) -> BoxFuture<'_, DomainResult<usize>>;
-    fn states(&self) -> BoxFuture<'_, DomainResult<std::collections::BTreeMap<String, u64>>>;
+    fn skipped_revisions(
+        &self,
+        _limit: usize,
+    ) -> BoxFuture<'_, DomainResult<Vec<SkippedRevision>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Per-state counters for queue-backed providers.
+    fn queue_counts(&self) -> BoxFuture<'_, DomainResult<std::collections::BTreeMap<String, u64>>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
 }

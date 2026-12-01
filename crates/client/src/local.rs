@@ -67,6 +67,7 @@ fn mutation(value: MutationOutcome) -> MutationResult {
             meta: None,
         },
         index_state: value.index_state.as_str().into(),
+        semantic_state: value.semantic_state,
         operation_id: value.operation_id,
     }
 }
@@ -96,7 +97,10 @@ impl Library for LocalClient {
             capabilities
                 .with_document_conversion(converter.identity(), converter.supported_media_types())
         };
-        Ok(capabilities)
+        Ok(match &self.vault.semantic {
+            Some(provider) => capabilities.with_semantic(provider.capability()),
+            None => capabilities,
+        })
     }
     fn session(&self) -> ClientResult<Session> {
         Ok(Session {

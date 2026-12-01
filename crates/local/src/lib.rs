@@ -1,5 +1,7 @@
 //! Native storage assembly shared by the standalone CLI and HTTP server.
-//! No network listener, authentication registry, or background runtime.
+//! The configured embedding adapter owns its worker; the default vault needs no network runtime.
+mod semantic;
+
 use brains_adapter_fs::{FsBlobStore, FsHeadStore, FsRevisionStore, FsStore};
 use brains_adapter_turso::{INDEX_FILE, OTHER_INDEX_FILE, TursoIndex};
 use brains_application::Vault;
@@ -15,26 +17,64 @@ pub fn owner() -> Principal {
         scopes: vec![Scope::parse("admin:/").expect("constant scope")],
     }
 }
+#[derive(Clone, Copy)]
+pub struct LocalOptions {
+    pub semantic: bool,
+    pub seed_server_templates: bool,
+}
+impl Default for LocalOptions {
+    fn default() -> Self {
+        Self {
+            semantic: true,
+            seed_server_templates: false,
+        }
+    }
+}
+
 pub fn open(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    assemble(FsStore::open(base, vault)?)
+    configured(FsStore::open(base, vault)?, LocalOptions::default())
 }
 pub fn create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
-    assemble(FsStore::create(base, vault)?)
+    configured(FsStore::create(base, vault)?, LocalOptions::default())
 }
 pub fn open_or_create(base: &Path, vault: &str) -> DomainResult<LocalVault> {
+    open_or_create_with_options(base, vault, LocalOptions::default())
+}
+pub fn open_or_create_with_options(
+    base: &Path,
+    vault: &str,
+    options: LocalOptions,
+) -> DomainResult<LocalVault> {
     brains_adapter_fs::validate_vault_name(vault)?;
-    if base
+    let exists = base
         .join("vaults")
         .join(vault)
         .join("format.json")
         .try_exists()
-        .map_err(storage)?
-    {
-        open(base, vault)
+        .map_err(storage)?;
+    let fs = if exists {
+        FsStore::open(base, vault)?
     } else {
-        create(base, vault)
-    }
+        FsStore::create(base, vault)?
+    };
+    configured(fs, options)
 }
+fn configured(store: FsStore, options: LocalOptions) -> DomainResult<LocalVault> {
+    let mut vault = assemble(store)?;
+    if options.seed_server_templates {
+        // First-open seed writes must complete before an external provider can observe them.
+        match futures::executor::block_on(brains_application::seed::seed_if_empty(&vault)) {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "seeded server template notes"),
+            Err(error) => tracing::warn!(%error, "server template seeding failed"),
+        }
+    }
+    if options.semantic {
+        vault.semantic = semantic::mount(vault.heads.store());
+    }
+    Ok(vault)
+}
+
 fn storage(e: std::io::Error) -> DomainError {
     DomainError::StorageUnavailable(e.to_string())
 }

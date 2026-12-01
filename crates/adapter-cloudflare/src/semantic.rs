@@ -252,6 +252,7 @@ impl SemanticRetriever for CloudSemantic {
             vec!["text"]
         };
         SemanticCapability {
+            projection: None,
             model_id: self.config.embedding_model.clone(),
             dimensions: dims,
             vector_index_version: 1,
@@ -381,7 +382,7 @@ impl SemanticRetriever for CloudSemantic {
         }
     }
 
-    fn states(&self) -> BoxFuture<'_, DomainResult<std::collections::BTreeMap<String, u64>>> {
+    fn queue_counts(&self) -> BoxFuture<'_, DomainResult<std::collections::BTreeMap<String, u64>>> {
         Box::pin(SendFuture::new(async move {
             #[derive(Deserialize)]
             struct Count {

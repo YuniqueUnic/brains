@@ -27,8 +27,25 @@ pub(super) async fn reconcile<H: Head, R: Rev, B: Blob, I: Idx>(
     let processed = semantic
         .reconcile(SemanticWork::All, limit as usize)
         .await?;
+    let skipped = semantic
+        .skipped_revisions(32)
+        .await?
+        .into_iter()
+        .map(|r| contract::SkippedRevision {
+            model_id: r.model_id,
+            path: r.path,
+            revision: r.revision,
+            reason: r.reason,
+        })
+        .collect::<Vec<_>>();
     Ok(contract::SemanticReconcileResult {
+        skipped_revisions: (!skipped.is_empty()).then_some(skipped),
         processed: processed as i64,
-        states: semantic.states().await?.into_iter().collect(),
+        projection: semantic
+            .capability()
+            .projection
+            .as_ref()
+            .map(super::dto::projection_status),
+        states: semantic.queue_counts().await?.into_iter().collect(),
     })
 }

@@ -995,7 +995,14 @@ dependencies = [
  "brains-adapter-turso",
  "brains-application",
  "brains-domain",
+ "brains-ports",
  "futures",
+ "httpdate",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tracing",
+ "turso",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ import tempfile
 import threading
 import unittest
 
+from semantic_workflow import NativeSemanticJourneys as NativeSemanticJourneys
 from cli_support import CLI_BIN, SERVER_BIN, Cli, REPO, exercise_repeated_relations, native_server
 
 

@@ -154,7 +154,30 @@ export namespace brains {
         created: boolean;
         unchanged: boolean;
     }
+    export type GenerationPhase = "building" | "validating" | "active" | "rejected";
+    export type WaitReason = "quota" | "credentials" | "unavailable";
+    export interface BuildWait {
+        reason: WaitReason;
+        message: string;
+        retry_at_unix_seconds?: number;
+    }
+    export interface GenerationStatus {
+        model_id: string;
+        phase: GenerationPhase;
+        ready: number;
+        pending: number;
+        skipped: number;
+        waiting?: BuildWait;
+        rejection?: string;
+        health_error?: string;
+        echoed_model?: string;
+    }
+    export interface ProjectionStatus {
+        target: GenerationStatus;
+        previous?: GenerationStatus;
+    }
     export interface SemanticCapability {
+        projection?: ProjectionStatus;
         model_id: string;
         dimensions: number;
         vector_index_version: number;
@@ -356,7 +379,15 @@ export namespace brains {
     export interface SemanticReconcileRequest {
         limit?: number;
     }
+    export interface SkippedRevision {
+        model_id: string;
+        path: string;
+        revision: string;
+        reason: string;
+    }
     export interface SemanticReconcileResult {
+        skipped_revisions?: Array<SkippedRevision>;
+        projection?: ProjectionStatus;
         processed: number;
         states: Record<string, number>;
     }

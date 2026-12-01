@@ -1,8 +1,5 @@
-//! Embedding provider port (issue #17): the single abstraction for producing
-//! and storing embeddings. One port, different implementations per runtime —
-//! no runtime mounts a provider yet, so every runtime declares semantic
-//! search unavailable. The vector index is a disposable projection: rebuilding
-//! it never touches the source of truth (HEAD/revisions/blobs).
+//! Embedding data types and projection version. Vault runtimes mount retrieval through
+//! [`crate::semantic::SemanticRetriever`]; stored vectors are disposable.
 
 use std::future::Future;
 
@@ -30,8 +27,7 @@ pub struct EmbedChunk {
     pub text: String,
 }
 
-/// Embedding production. Implementations are runtime adapters: Noop locally,
-/// Workers AI on the Worker. Text above the instance's `max_text_bytes`,
+/// Low-level embedding production. Text above the instance's `max_text_bytes`,
 /// attachments and non-text kinds are never sent here.
 pub trait EmbeddingProvider: Send + Sync {
     fn model(&self) -> &EmbeddingModel;

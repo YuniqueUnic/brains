@@ -12,8 +12,7 @@ pointer with a compare-and-swap. Two writers on the same base → exactly one
 `200`, the loser gets `412` with the current revision. Deletes are tombstones;
 restores create new revisions. The on-disk layout (`vaults/{vault}/heads |
 revisions | blobs`) *is* the backup; search indexes (Turso/D1) are rebuildable
-projections. It is **not** an AI memory framework — no recall engine, no
-embeddings, no context assembly.
+projections. Native and Worker runtimes can add optional semantic retrieval to hybrid search. [Native setup](native-semantic.md) · [Worker retrieval](cloudflare-managed-search.md)
 
 ## Connection
 

@@ -17,6 +17,10 @@ impl FsHeadStore {
     pub fn new(store: FsStore) -> Self {
         Self { store }
     }
+
+    pub fn store(&self) -> &FsStore {
+        &self.store
+    }
 }
 
 fn parse_head(value: serde_json::Value) -> DomainResult<Head> {
@@ -74,6 +78,10 @@ impl HeadStore for FsHeadStore {
                 "HEAD path must match the CAS path".into(),
             ));
         }
+        let observer =
+            self.store.head_changes.read().map_err(|_| {
+                DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
+            })?;
         let lock_path = lock_file(&self.store.locks_dir(), path.as_str());
         if let Some(parent) = lock_path.parent() {
             std::fs::create_dir_all(parent)
@@ -92,6 +100,10 @@ impl HeadStore for FsHeadStore {
             .store
             .head_file(path)
             .and_then(|target| self.under_lock(path, &target, expected, new_head));
+        // A post-rename directory sync error can leave the new HEAD visible.
+        if !matches!(outcome, Ok(CasOutcome::PreconditionFailed)) {
+            self.notify_change(&observer, path);
+        }
         let _ = lock.seek(std::io::SeekFrom::Start(0));
         let _ = lock.unlock();
         outcome
@@ -99,6 +111,10 @@ impl HeadStore for FsHeadStore {
 
     /// Lock → verify token → remove the file → unlock (mirror of `cas`).
     async fn remove(&self, path: &VaultPath, expected: &ExpectedHead) -> DomainResult<CasOutcome> {
+        let observer =
+            self.store.head_changes.read().map_err(|_| {
+                DomainError::StorageUnavailable("HEAD inventory lock poisoned".into())
+            })?;
         let lock_path = lock_file(&self.store.locks_dir(), path.as_str());
         if let Some(parent) = lock_path.parent() {
             std::fs::create_dir_all(parent)
@@ -131,12 +147,70 @@ impl HeadStore for FsHeadStore {
         } else {
             CasOutcome::PreconditionFailed
         };
+        if matches!(outcome, CasOutcome::Committed) {
+            self.notify_change(&observer, path);
+        }
         let _ = lock.seek(std::io::SeekFrom::Start(0));
         let _ = lock.unlock();
         Ok(outcome)
     }
 
     async fn list(
+        &self,
+        prefix: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> DomainResult<Vec<StoredHead>> {
+        self.list_current(prefix, after, limit)
+    }
+}
+
+impl FsHeadStore {
+    /// Subscribe before inventory. Durable HEADs supply the recovery baseline on each open.
+    pub fn observe_changes(&self) -> DomainResult<std::sync::mpsc::Receiver<String>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *self
+            .store
+            .head_changes
+            .write()
+            .map_err(|_| DomainError::StorageUnavailable("HEAD observer lock poisoned".into()))? =
+            Some(sender);
+        Ok(receiver)
+    }
+
+    fn notify_change(&self, observer: &Option<std::sync::mpsc::Sender<String>>, path: &VaultPath) {
+        if let Some(observer) = observer {
+            let _ = observer.send(path.as_str().to_owned());
+            self.store
+                .head_sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.store
+            .head_sequence
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Exclude in-flight HEAD mutations only for the final generation-pointer transaction.
+    pub fn if_unchanged<T>(
+        &self,
+        sequence: u64,
+        commit: impl FnOnce() -> DomainResult<T>,
+    ) -> DomainResult<Option<T>> {
+        let _fence =
+            self.store.head_changes.write().map_err(|_| {
+                DomainError::StorageUnavailable("HEAD observer lock poisoned".into())
+            })?;
+        if self.sequence() == sequence {
+            commit().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn list_current(
         &self,
         prefix: Option<&str>,
         after: Option<&str>,
@@ -170,9 +244,7 @@ impl HeadStore for FsHeadStore {
         }
         Ok(out)
     }
-}
 
-impl FsHeadStore {
     fn under_lock(
         &self,
         path: &VaultPath,
@@ -217,9 +289,9 @@ fn collect_head_paths(
         }
     };
     let mut names: Vec<std::ffi::OsString> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name())
-        .collect();
+        .map(|e| e.map(|entry| entry.file_name()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| DomainError::StorageUnavailable(format!("list HEAD entries: {e}")))?;
     names.sort();
     for name in names {
         let name = name.to_string_lossy().into_owned();

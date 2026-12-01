@@ -65,6 +65,8 @@ pub struct DocumentConversion {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SemanticCapability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<crate::semantic_status::ProjectionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimension_control: Option<crate::retrieval::DimensionControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_modalities: Option<Vec<String>>,
@@ -85,6 +87,13 @@ pub struct CapabilityLimits {
     pub reindex_page_max: Option<usize>,
     pub max_text_bytes: usize,
     pub max_attachment_bytes: usize,
+}
+
+impl CapabilityLimits {
+    pub fn reindex_page_size(&self, requested: usize) -> usize {
+        self.reindex_page_max
+            .map_or(requested, |maximum| requested.min(maximum))
+    }
 }
 
 impl Capabilities {
@@ -129,7 +138,7 @@ impl Capabilities {
             ("export".into(), true),
             ("archive".into(), true),
             ("reindex".into(), true),
-            ("semantic_search".into(), false), // no runtime mounts an embedding provider yet
+            ("semantic_search".into(), false), // disabled until a configured projection is ready
         ]);
         Self {
             resources: None,
@@ -144,10 +153,9 @@ impl Capabilities {
                 max_attachment_bytes,
             },
             features,
-            // Local/native has no embedding provider (issue #17): the port
-            // exists, the runtime reports it explicitly unavailable.
+            // Native retrieval is opt-in. A mounted provider supplies its current projection status.
             semantic: Some(Self::semantic_unavailable(
-                "no embedding provider in the native runtime",
+                "no native embedding provider configured",
             )),
             document_conversion: None,
             vault: Some(vault.to_owned()),
@@ -201,9 +209,19 @@ impl Capabilities {
         Ok(self)
     }
 
+    pub fn with_semantic(mut self, report: SemanticCapability) -> Self {
+        self.features.insert(
+            "semantic_search".into(),
+            report.unavailable_reason.is_none(),
+        );
+        self.semantic = Some(report);
+        self
+    }
+
     /// The explicit-off semantic report: no model, no projection.
     pub fn semantic_unavailable(reason: &str) -> SemanticCapability {
         SemanticCapability {
+            projection: None,
             dimension_control: None,
             model_modalities: None,
             accepted_inputs: None,

@@ -83,7 +83,40 @@ struct UrlImportResult {
     boolean unchanged;
 };
 
+enum GenerationPhase {
+    @rename("building") Building,
+    @rename("validating") Validating,
+    @rename("active") Active,
+    @rename("rejected") Rejected,
+};
+enum WaitReason {
+    @rename("quota") Quota,
+    @rename("credentials") Credentials,
+    @rename("unavailable") Unavailable,
+};
+struct BuildWait {
+    WaitReason reason;
+    string message;
+    // Earliest retry time, in seconds since the Unix epoch.
+    @optional int64 retry_at_unix_seconds;
+};
+struct GenerationStatus {
+    string model_id;
+    GenerationPhase phase;
+    uint64 ready;
+    uint64 pending;
+    uint64 skipped;
+    @optional BuildWait waiting;
+    @optional string rejection;
+    @optional string health_error;
+    @optional string echoed_model;
+};
+struct ProjectionStatus {
+    GenerationStatus target;
+    @optional GenerationStatus previous;
+};
 struct SemanticCapability {
+    @optional ProjectionStatus projection;
     string model_id;
     uint64 dimensions;
     int64 vector_index_version;
@@ -292,7 +325,10 @@ struct ReindexPage {
 struct SemanticReconcileRequest {
     @optional int64 limit;
 };
+struct SkippedRevision { string model_id; string path; string revision; string reason; };
 struct SemanticReconcileResult {
+    @optional sequence<SkippedRevision> skipped_revisions;
+    @optional ProjectionStatus projection;
     int64 processed;
     map<string, uint64> states;
 };

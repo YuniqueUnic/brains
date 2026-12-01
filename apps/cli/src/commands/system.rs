@@ -170,7 +170,15 @@ pub(crate) fn login(
 }
 
 pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> ClientResult<i32> {
-    let limit = client.reindex_page_size(limit)?;
+    let caps = client.capabilities()?;
+    let configured_native = matches!(
+        caps.runtime,
+        brains_domain::capabilities::Runtime::LocalRust
+    ) && caps
+        .semantic
+        .as_ref()
+        .is_some_and(|s| s.accepted_inputs.is_some());
+    let limit = caps.limits.reindex_page_size(limit);
     let mut cursor: Option<String> = None;
     let mut processed = 0i64;
     let mut failed = 0usize;
@@ -192,7 +200,42 @@ pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> Cl
         break;
     }
     println!("reindexed {processed} files, {failed} failures");
-    Ok(if failed == 0 { 0 } else { 7 })
+    let mut target_ready = true;
+    if configured_native && let Some(s) = client.capabilities()?.semantic {
+        if let Some(projection) = &s.projection {
+            let target = &projection.target;
+            target_ready = target.phase == brains_domain::semantic_status::GenerationPhase::Active
+                && target.pending == 0
+                && s.unavailable_reason.is_none();
+            println!(
+                "semantic target {}, {} revisions pending, {} skipped",
+                target.phase.as_str(),
+                target.pending,
+                target.skipped
+            );
+            if let Some(reason) = target
+                .rejection
+                .as_deref()
+                .or_else(|| target.waiting.as_ref().map(|w| w.message.as_str()))
+            {
+                println!("semantic target detail: {reason}");
+            }
+        } else {
+            target_ready = false;
+            println!("semantic target unavailable");
+        }
+        match s.unavailable_reason {
+            Some(reason) => println!(
+                "semantic retrieval unavailable for {}: {reason}",
+                s.model_id
+            ),
+            None => println!(
+                "semantic retrieval ready: {} ({} dimensions)",
+                s.model_id, s.dimensions
+            ),
+        }
+    }
+    Ok(if failed == 0 && target_ready { 0 } else { 7 })
 }
 
 pub(crate) fn export(
