@@ -42,6 +42,8 @@
           },
           "reset_at": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "rule": {
@@ -83,6 +85,8 @@
           },
           "size": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -99,6 +103,8 @@
         "properties": {
           "generation": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "path": {
@@ -109,6 +115,7 @@
           },
           "schema_version": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -163,6 +170,8 @@
           },
           "generation": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "operation_id": {
@@ -182,6 +191,7 @@
           },
           "schema_version": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           }
@@ -219,6 +229,8 @@
           },
           "retry_at_unix_seconds": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -265,6 +277,7 @@
           },
           "store_format": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -286,16 +299,19 @@
         "properties": {
           "max_attachment_bytes": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
           "max_text_bytes": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
           "reindex_page_max": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           }
@@ -330,6 +346,8 @@
           },
           "size": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -412,11 +430,13 @@
         "properties": {
           "maximum": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
           "minimum": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -426,6 +446,7 @@
           "supported": {
             "items": {
               "format": "int64",
+              "maximum": 18446744073709551615,
               "minimum": 0,
               "type": "integer"
             },
@@ -464,6 +485,8 @@
         "properties": {
           "generation": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "kind": {
@@ -486,6 +509,8 @@
           },
           "size": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "state": {
@@ -525,6 +550,8 @@
           },
           "reset_at": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "resource_rule": {
@@ -581,6 +608,7 @@
               "raw": {
                 "items": {
                   "format": "int32",
+                  "maximum": 255,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -668,6 +696,7 @@
           },
           "pending": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -676,6 +705,7 @@
           },
           "ready": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -684,6 +714,7 @@
           },
           "skipped": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -816,6 +847,8 @@
           },
           "limit": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "prefix": {
@@ -855,6 +888,8 @@
           },
           "generation": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "index_state": {
@@ -883,6 +918,8 @@
           },
           "size": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "state": {
@@ -1003,6 +1040,8 @@
         "properties": {
           "expected_matches": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "new_text": {
@@ -1149,6 +1188,8 @@
           },
           "processed": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -1165,6 +1206,8 @@
           },
           "limit": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -1174,11 +1217,14 @@
         "properties": {
           "anchor_day": {
             "format": "int32",
+            "maximum": 255,
             "minimum": 0,
             "type": "integer"
           },
           "end": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "id": {
@@ -1186,6 +1232,8 @@
           },
           "start": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -1477,6 +1525,8 @@
           },
           "expires_at": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "key": {
@@ -1491,6 +1541,8 @@
           },
           "observed_at": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "reserved": {
@@ -1499,6 +1551,8 @@
           },
           "reset_at": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "rule": {
@@ -1533,6 +1587,7 @@
           },
           "size": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -1567,6 +1622,7 @@
         "properties": {
           "rank": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -1602,6 +1658,8 @@
           },
           "generation": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "operation_id": {
@@ -1647,6 +1705,7 @@
               "raw": {
                 "items": {
                   "format": "int32",
+                  "maximum": 255,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -1713,6 +1772,8 @@
           },
           "scanned": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "unavailable": {
@@ -1747,6 +1808,8 @@
           },
           "scan_limit": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "stale": {
@@ -1786,6 +1849,7 @@
           },
           "dimensions": {
             "format": "int64",
+            "maximum": 18446744073709551615,
             "minimum": 0,
             "type": "integer"
           },
@@ -1806,6 +1870,8 @@
           },
           "vector_index_version": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -1820,6 +1886,8 @@
         "properties": {
           "limit": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           }
         },
@@ -1829,6 +1897,8 @@
         "properties": {
           "processed": {
             "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "type": "integer"
           },
           "projection": {
@@ -1843,6 +1913,7 @@
           "states": {
             "additionalProperties": {
               "format": "int64",
+              "maximum": 18446744073709551615,
               "minimum": 0,
               "type": "integer"
             },
@@ -2748,6 +2819,8 @@
               "X-Brain-Generation": {
                 "schema": {
                   "format": "int64",
+                  "maximum": 9223372036854775807,
+                  "minimum": -9223372036854775808,
                   "type": "integer"
                 }
               },
@@ -5156,6 +5229,8 @@
             "required": false,
             "schema": {
               "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
               "type": "integer"
             }
           },

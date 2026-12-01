@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "zod": "^4.4.3",
-    "xidl-typescript-client": "0.105.2",
-    "xidl-typescript-codec": "0.105.2"
+    "xidl-typescript-client": "0.115.0",
+    "xidl-typescript-codec": "0.115.0",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

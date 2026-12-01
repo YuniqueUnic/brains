@@ -7296,18 +7296,18 @@ dependencies = [
 
 [[package]]
 name = "xidl-http"
-version = "0.107.0"
+version = "0.115.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "575d588c5b209053bae8513cfc4f04ef5ef32aceade29827b5280c1339d1b0f5"
+checksum = "bca71f448bebbbf4cfb4f8800c6080dd8f1469d8afed27afcaebc8966e486d12"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "xidl-rust-axum"
-version = "0.107.0"
+version = "0.115.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dc1778ac9634e112271dd8b27520e236af6266e17bbdc85df4145d4f1f781c0"
+checksum = "0fe4832bc5d4fe8d586f38fc7ea1ecc39124ddd1ca29bf4daf2022ea2bdfc3be"
 dependencies = [
  "axum",
  "axum-extra",
