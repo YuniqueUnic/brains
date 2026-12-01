@@ -117,6 +117,15 @@ def _migrate_vaults(cli, root, provider, model):
     assert b"unfinished" in migrate(dest).stderr and not dest.exists()
     leftover.rmdir()
     (source / ".brains.lock").unlink()
+
+    def source_bytes():
+        return {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}
+
+    expected_source = source_bytes()
+    saved_head = expected_source[real_head]
+    stat = real_head.stat()
+    offset = saved_head.index(b'"path": ') + len(b'"path":')
+    expected_source[real_head] = saved_head[:offset] + b"\t" + saved_head[offset + 1:]
     command = [str(cli.binary), "store", "migrate", "--from", str(source), "--to", str(dest)]
     process = subprocess.Popen(command, env=cli.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -124,13 +133,14 @@ def _migrate_vaults(cli, root, provider, model):
         while not list(root.glob(".brains-migrate-*")):
             assert process.poll() is None and time.monotonic() < deadline
             time.sleep(0.001)
-        saved_head, stat = real_head.read_bytes(), real_head.stat()
-        altered = saved_head.replace(b'"path": ', b'"path" :', 1)
-        assert len(altered) == len(saved_head) and altered != saved_head
-        real_head.write_bytes(altered)
+        # Change one JSON whitespace byte without exposing a truncated HEAD to the exporter.
+        with real_head.open("r+b", buffering=0) as head:
+            head.seek(offset)
+            head.write(b"\t")
         os.utime(real_head, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         _, stderr = process.communicate(timeout=90)
-        assert process.returncode and b"cold source changed" in stderr and not dest.exists(), stderr
+        assert process.returncode == 2 and stderr.startswith(b"bsx: INVALID_FORMAT:"), stderr
+        assert not dest.exists() and source_bytes() == expected_source
         real_head.write_bytes(saved_head)
     finally:
         if process.poll() is None:
