@@ -27,6 +27,19 @@
 
 * `bsx cp`/`mv`/`patch`/`diff` help text no longer leaks internal planning annotations like `(P1)`.
 
+## [0.13.0](https://github.com/YuniqueUnic/brains/compare/v0.12.0...v0.13.0) (2026-12-01)
+
+
+### Features
+
+* **index:** index copy provenance for bounded, scoped move lookup ([#133](https://github.com/YuniqueUnic/brains/issues/133)) ([96a2c50](https://github.com/YuniqueUnic/brains/commit/96a2c501c7c6a93ab5216e40393e0fd753b9a7df))
+
+
+### Bug Fixes
+
+* **export:** publish directories without replacing an existing destination ([#136](https://github.com/YuniqueUnic/brains/issues/136)) ([b2fa7cd](https://github.com/YuniqueUnic/brains/commit/b2fa7cd80b571b23a450346f53f51aebdbf508e8))
+* **working-copy:** reject path aliases before checkout or pull ([#135](https://github.com/YuniqueUnic/brains/issues/135)) ([a550ba1](https://github.com/YuniqueUnic/brains/commit/a550ba16c5177986fa3362d1edfaa3cf0a51a93d))
+
 ## [0.12.0](https://github.com/YuniqueUnic/brains/compare/v0.11.0...v0.12.0) (2026-12-01)
 
 
