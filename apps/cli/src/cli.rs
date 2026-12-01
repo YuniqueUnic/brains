@@ -1,8 +1,10 @@
 //! Command-line contract and dispatch for the `bsx` binary.
 
+mod args;
 pub(crate) mod refactor;
 use crate::commands;
 use crate::config::Config;
+use args::{ImportUrlArgs, PutArgs, SearchArgs};
 use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -101,19 +103,7 @@ enum Command {
     },
     /// Create or conditionally update a file. `--create` or `--if-revision`
     /// is mandatory; the CLI never overwrites based on a silent fresh read.
-    Put {
-        path: String,
-        #[arg(long)]
-        from: Option<String>,
-        #[arg(long)]
-        create: bool,
-        #[arg(long)]
-        if_revision: Option<String>,
-        #[arg(long)]
-        content_type: Option<String>,
-        #[arg(long)]
-        operation_id: Option<String>,
-    },
+    Put(PutArgs),
     /// Trash a note after checking its live backlinks; optionally redirect them first.
     Rm(refactor::RemoveArgs),
     /// Walk the reachable history of a path.
@@ -142,35 +132,7 @@ enum Command {
         if_revision: String,
     },
     /// Literal or FTS search; pages until complete unless limited.
-    Search {
-        query: String,
-        #[arg(long, default_value = "literal")]
-        mode: String,
-        #[arg(long)]
-        prefix: Option<String>,
-        #[arg(long)]
-        tag: Vec<String>,
-        /// draft | stable | deprecated
-        #[arg(long)]
-        status: Option<String>,
-        /// Note frontmatter type, exact match
-        #[arg(long)]
-        type_: Option<String>,
-        /// unverified | machine-confirmed | human-reviewed
-        #[arg(long)]
-        trust: Option<String>,
-        /// Only notes past their stale_after date
-        #[arg(long, conflicts_with = "fresh")]
-        stale: bool,
-        /// Only notes not past their stale_after date
-        #[arg(long)]
-        fresh: bool,
-        #[arg(long)]
-        json: bool,
-        /// Stop after this many pages even if incomplete (exit code 7).
-        #[arg(long)]
-        max_pages: Option<usize>,
-    },
+    Search(SearchArgs),
     /// Outbound links or backlinks of a path.
     Links {
         #[arg(required_unless_present = "prefix", conflicts_with = "prefix")]
@@ -297,27 +259,7 @@ enum Command {
     /// Import a web page as a Markdown note through the fetch ladder
     /// (markdown negotiation → static HTML → rendered → document), with
     /// strict-by-default network policy.
-    ImportUrl {
-        url: String,
-        path: String,
-        /// Prefer the rendered step even when static HTML yields text.
-        #[arg(long)]
-        render: bool,
-        /// Also allow http:// (intranet / local development).
-        #[arg(long)]
-        allow_http: bool,
-        /// Exempt this host or IP from the private-target refusal (repeatable).
-        #[arg(long = "allow-host")]
-        allow_host: Vec<String>,
-        /// Ignore robots.txt for this fetch.
-        #[arg(long)]
-        ignore_robots: bool,
-        #[arg(long, default_value_t = 30)]
-        timeout_secs: u64,
-        /// Maximum response size in bytes.
-        #[arg(long, default_value_t = 10 * 1024 * 1024)]
-        max_bytes: usize,
-    },
+    ImportUrl(ImportUrlArgs),
     /// Convert a document attachment into a Markdown companion note
     /// (`<path>.md`) with provenance frontmatter; `status: draft` until
     /// reviewed.
@@ -591,14 +533,14 @@ pub(crate) fn run() -> i32 {
         Command::Ls(args) => commands::query::ls(client, args),
         Command::Cat { path } => commands::files::cat(client, &path),
         Command::Stat { path, json } => commands::files::stat(client, &path, json),
-        Command::Put {
+        Command::Put(PutArgs {
             path,
             from,
             create,
             if_revision,
             content_type,
             operation_id,
-        } => commands::files::put(
+        }) => commands::files::put(
             client,
             &path,
             from,
@@ -621,7 +563,7 @@ pub(crate) fn run() -> i32 {
             revision,
             if_revision,
         } => commands::files::restore(client, &path, &revision, &if_revision),
-        Command::Search {
+        Command::Search(SearchArgs {
             query,
             mode,
             prefix,
@@ -633,7 +575,7 @@ pub(crate) fn run() -> i32 {
             fresh,
             json,
             max_pages,
-        } => commands::query::search(
+        }) => commands::query::search(
             client, &query, &mode, prefix, tag, status, type_, trust, stale, fresh, json, max_pages,
         ),
         Command::Links {
@@ -705,7 +647,7 @@ pub(crate) fn run() -> i32 {
             ),
         },
         Command::Convert { path, to } => commands::convert::convert(client, &path, to.as_deref()),
-        Command::ImportUrl {
+        Command::ImportUrl(ImportUrlArgs {
             url,
             path,
             render,
@@ -714,7 +656,7 @@ pub(crate) fn run() -> i32 {
             ignore_robots,
             timeout_secs,
             max_bytes,
-        } => commands::url_import::import_url_command(
+        }) => commands::url_import::import_url_command(
             client,
             &url,
             &path,
