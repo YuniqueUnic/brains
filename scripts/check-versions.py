@@ -18,14 +18,35 @@ def main():
         )["."],
     }
     lock = tomllib.loads((root / "Cargo.lock").read_text())["package"]
-    for member in workspace["members"]:
-        package = tomllib.loads((root / member / "Cargo.toml").read_text())["package"]
+    config = json.loads((root / "release-please-config.json").read_text())
+    lock_selectors = {
+        entry.get("jsonpath")
+        for entry in config["packages"]["."].get("extra-files", [])
+        if isinstance(entry, dict)
+        and entry.get("type") == "toml"
+        and entry.get("path") == "Cargo.lock"
+    }
+    errors = []
+    metadata = json.loads(
+        subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--offline", "--locked", "--format-version", "1"],
+            cwd=root,
+        )
+    )
+    for member in metadata["packages"]:
+        name = member["name"]
+        package = tomllib.loads(Path(member["manifest_path"]).read_text())["package"]
         if package.get("version") != {"workspace": True}:
-            raise SystemExit(f"{member} must inherit workspace.package.version")
-        entries = [p for p in lock if p["name"] == package["name"] and "source" not in p]
+            raise SystemExit(f"{name} must inherit workspace.package.version")
+        entries = [p for p in lock if p["name"] == name and "source" not in p]
         if len(entries) != 1:
-            raise SystemExit(f"Cargo.lock must contain one local {package['name']}")
-        versions[f"Cargo.lock:{package['name']}"] = entries[0]["version"]
+            raise SystemExit(f"Cargo.lock must contain one local {name}")
+        versions[f"Cargo.lock:{name}"] = entries[0]["version"]
+        selector = f"$.package[?(@.name.value=='{name}')].version"
+        if selector not in lock_selectors:
+            errors.append(
+                f"release-please-config.json: missing Cargo.lock extra-files entry for {name} ({selector})"
+            )
     packages = subprocess.check_output(
         ["git", "ls-files", "*package.json", "package.json"], cwd=root, text=True
     ).splitlines()
@@ -34,7 +55,7 @@ def main():
     npm_lock = json.loads((root / "tests/http-sdk/package-lock.json").read_text())
     versions["http-sdk lock"] = npm_lock["version"]
     versions["http-sdk lock root"] = npm_lock["packages"][""]["version"]
-    errors = [f"{path}: {actual!r}" for path, actual in versions.items() if actual != version]
+    errors.extend(f"{path}: {actual!r}" for path, actual in versions.items() if actual != version)
     if errors:
         raise SystemExit(f"Expected Brains {version}:\n" + "\n".join(errors))
     print(f"Brains {version}: {len(versions)} version entries agree")
