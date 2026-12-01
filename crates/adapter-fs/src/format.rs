@@ -75,12 +75,16 @@ pub(super) fn initialize(base: &Path, directory: &Path, vault: &str) -> DomainRe
     serde_json::to_writer_pretty(&file, &marker)
         .map_err(|e| DomainError::StorageUnavailable(e.to_string()))?;
     file.sync_all().map_err(storage)?;
+    // Windows cannot rename a directory while a file beneath it is open.
+    drop(file);
     super::fsync_dir(staged.path())?;
     // All native creators hold the base lock. Only a preexisting empty placeholder can be removed.
     if directory.try_exists().map_err(storage)? {
         fs::remove_dir(directory).map_err(storage)?;
     }
-    fs::rename(staged.path(), directory).map_err(storage)?;
+    fs::rename(staged.path(), directory).map_err(|error| {
+        DomainError::StorageUnavailable(format!("publish vault {}: {error}", directory.display()))
+    })?;
     super::fsync_dir(&vaults)
 }
 
