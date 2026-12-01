@@ -115,6 +115,11 @@
           "jsonpath": "$.package[?(@.name.value=='brains-sdk')].version"
         },
         {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='dated-api-fixture')].version"
+        },
+        {
           "type": "json",
           "path": "apps/web/package.json",
           "jsonpath": "$.version"
