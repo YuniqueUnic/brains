@@ -76,22 +76,22 @@ index or serialize concurrent requests inside one server.
 
 ## Storage layout
 
-The on-disk layout is identical across runtimes and is the raw backup format:
+Native format v2 maps exact UTF-8 identities to lowercase SHA-256 filenames. A cold copy preserves this layout for a native restore.
 
 ```
 <data-dir>/
   vaults/<vault>/
-    format.json            # {"format": "brains", ...}
-    heads/<path>.json      # one HEAD per path — the only mutable record (CAS)
+    format.json            # {"format": "brains", "format_version": 2, "vault": "..."}
+    heads/<sha256(path)>.json       # one mutable HEAD per exact logical path
     revisions/<hex>.json   # immutable revision metadata (parent chain)
-    blobs/<hex>/<name>     # immutable content, content-addressed
-    locks/                 # path-level exclusive locks (native profile)
+    blobs/<sha256(content-key)>    # immutable bytes for the original revision key
+    locks/<sha256(path)>.lock      # per-path exclusive lock
     index.turso-fts.db*              # per-vault rebuildable Turso index
   .brains.lock             # directory ownership for CLI/server
   auth.json  secret.key    # token registry / session signing key
 ```
 
-On Cloudflare the same keys live in one R2 bucket, and the index lives in D1.
+Cloudflare retains the original R2 object keys and stores its index in D1. Use a complete history archive to transfer between runtimes. For native v1 data, stop writers and run `bsx store migrate --from OLD --to NEW` before switching your data directory.
 The HEAD record carries `revision`, `generation`, and `state`
 (`live`/`trashed`); it is the single serialization point for writers.
 

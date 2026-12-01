@@ -16,6 +16,7 @@ url-import = ["dep:dom_smoothie", "dep:htmd", "dep:url"]
 
 [dependencies]
 brains-adapter-convert = { workspace = true, optional = true }
+brains-adapter-fs.workspace = true
 brains-build-info.workspace = true
 brains-api-types.workspace = true
 brains-format.workspace = true
@@ -24,6 +25,7 @@ brains-domain.workspace = true
 brains-application.workspace = true
 brains-ports.workspace = true
 brains-local.workspace = true
+fs2.workspace = true
 futures.workspace = true
 diffy.workspace = true
 dom_smoothie = { version = "0.19", optional = true }
@@ -33,9 +35,11 @@ hex.workspace = true
 httpdate = "1"
 rand.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
+same-file = "1.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile = "3.27.0"
 thiserror.workspace = true
 time.workspace = true
 unicase.workspace = true

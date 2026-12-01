@@ -7,6 +7,7 @@ profiles and processes; no real user data, credentials or external service is us
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -390,7 +391,7 @@ class LocalWorkflows(unittest.TestCase):
         vault = self.data / "vaults/default"
         (vault / "index.turso-fts.db").rename(self.data / "index.db")
         revision = json.loads((vault / "revisions" / f'{original["revision"]}.json').read_text())
-        blob = self.data / revision["content"]["key"]
+        blob = vault / "blobs" / hashlib.sha256(revision["content"]["key"].encode()).hexdigest()
         saved = blob.read_bytes()
         blob.unlink()
         cli("local", "ls", expected=6)
@@ -456,6 +457,10 @@ class LocalWorkflows(unittest.TestCase):
             self.cli.remote("remote", url, token)
             exercise_directory_publication(self.cli, "remote", self.root, url, token)
             exercise_checkout_refactor(self.cli, "remote", self.root)
+
+    def test_offline_upgrade_preserves_multiple_vaults_grants_and_purged_copy_ancestry(self):
+        from native_format_workflow import exercise_migration
+        exercise_migration(self.cli, self.root)
 
     def test_scoped_move_provenance_and_bounded_archive_repair(self):
         from provenance_workflow import exercise_native_provenance

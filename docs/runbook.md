@@ -44,16 +44,18 @@ bsx ls
 <data-dir>/
   vaults/<vault>/
     format.json            # 库格式与能力
-    heads/<path>.json      # 每路径 HEAD（唯一提交点，CAS）
+    heads/<sha256(path)>.json      # 每路径 HEAD（唯一提交点，CAS）
     revisions/<hex>.json   # 不可变修订元数据
-    blobs/<hex>/<name>     # 不可变内容（hard_link 去重）
-    locks/                 # 路径级排他锁
+    blobs/<sha256(content-key)>     # 不可变内容（hard_link 去重）
+    locks/<sha256(path)>.lock  # 路径级排他锁
     index.turso-fts.db*              # 每个 vault 独立的可重建索引
   .brains.lock             # 数据目录所有权锁
   auth.json  secret.key    # token 注册表 / 会话签名密钥
 ```
 
 **备份 = 拷贝 `<data-dir>`（或其下 `vaults/<vault>/`）**。备份前停止写入；索引是派生数据，不是正文备份。新位置没有索引时自动从权威 HEAD 完整重建，失败不发布半成品。停止进程后才能维护其数据库和目录锁文件。
+
+升级 v1 数据目录前，停止占用旧库的服务和 CLI，运行 `bsx store migrate --from OLD --to NEW`。核对输出的 vault、路径、修订、正文和回收站数量，再把 profile 的 `data_dir` 或服务的 `--data-dir` 改到新目录。完整流程见 [ADR 0005](adr/0005-filesystem-logical-paths.md)。
 
 ## CLI
 

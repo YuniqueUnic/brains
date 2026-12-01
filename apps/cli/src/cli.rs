@@ -2,6 +2,7 @@
 
 mod args;
 pub(crate) mod refactor;
+mod store;
 use crate::commands;
 use crate::config::Config;
 use args::{ImportUrlArgs, PutArgs, SearchArgs};
@@ -53,6 +54,11 @@ pub(crate) struct LsArgs {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Offline maintenance for native data directories.
+    Store {
+        #[command(subcommand)]
+        command: store::StoreCommand,
+    },
     /// Initialize an empty local library and make its profile active. No server required.
     Init {
         directory: std::path::PathBuf,
@@ -433,6 +439,9 @@ pub(crate) fn run() -> i32 {
             }
         };
     }
+    if let Command::Store { command } = cli.command {
+        return store::run(command);
+    }
     let mut config = match Config::load() {
         Ok(config) => config,
         Err(error) => {
@@ -526,6 +535,7 @@ pub(crate) fn run() -> i32 {
         Command::Profile { command } => commands::system::profile_command(&mut config, command),
         Command::Login { .. }
         | Command::Init { .. }
+        | Command::Store { .. }
         | Command::Update { .. }
         | Command::Auth { .. } => {
             unreachable!("handled before opening the library")

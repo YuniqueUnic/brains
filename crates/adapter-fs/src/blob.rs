@@ -23,14 +23,14 @@ impl FsBlobStore {
         let rest = key
             .strip_prefix(&prefix)
             .ok_or_else(|| DomainError::Internal(format!("blob key outside vault: {key}")))?;
-        let (revision, file_name) = rest
+        let (_, file_name) = rest
             .split_once('/')
             .ok_or_else(|| DomainError::Internal(format!("malformed blob key: {key}")))?;
         brains_domain::revision::validate_blob_key(key, file_name)?;
         if file_name.contains('/') {
             return Err(DomainError::Internal(format!("malformed blob key: {key}")));
         }
-        crate::paths::join(&self.store.blobs_dir().join(revision), file_name)
+        Ok(self.store.blobs_dir().join(crate::digest(key)))
     }
 }
 

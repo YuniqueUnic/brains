@@ -49,9 +49,7 @@ class WindowsWorkflows(unittest.TestCase):
         outside = self.root / "outside.md"
         outside.write_bytes(b"outside sentinel")
         drive_path = str(outside).replace("\\", "/")
-        for path in (drive_path, "C:drive.md", "ads.md:stream", "NUL.md", "COM1.md",
-                     "COM¹.md", "LPT³.md", "trailing./x.md", "space /x.md", "tail.md.",
-                     "folder/other.md", "Folder/note.md"):
+        for path in ("/absolute.md", "../outside.md", ".brain/config.json"):
             cli("local", "put", path, "--create", data=b"reject", expected=2)
         self.assertEqual(cli("local", "cat", "Folder/Note.md"), b"original")
         self.assertEqual(outside.read_bytes(), b"outside sentinel")
@@ -65,6 +63,18 @@ class WindowsWorkflows(unittest.TestCase):
         cli("local", "export", long_output)
         verbatim_output = Path("\\\\?\\" + str(long_output))
         self.assertEqual((verbatim_output / "Folder/Note.md").read_bytes(), b"original")
+
+        # Native logical names remain distinct even when a Windows working tree cannot materialize them.
+        for path in (drive_path, "C:drive.md", "ads.md:stream", "NUL.md", "COM1.md", "COM¹.md",
+                     "LPT³.md", "trailing./x.md", "space /x.md", "tail.md.", "folder/other.md", "Folder/note.md"):
+            cli("local", "put", path, "--create", data=b"logical")
+            self.assertEqual(cli("local", "cat", path), b"logical")
+        rejected = subprocess.run([str(self.binary), "--profile", "local", "export", str(self.root / "nonportable")],
+                                  env=cli.env, capture_output=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse((self.root / "nonportable").exists())
+        self.assertEqual(outside.read_bytes(), b"outside sentinel")
+        self.assertEqual(cli("local", "cat", "Folder/Note.md"), b"original")
 
     def test_server_restart_preserves_auth_content_and_history(self):
         cli = self.cli

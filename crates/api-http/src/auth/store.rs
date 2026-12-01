@@ -1,14 +1,20 @@
 //! Private native credential persistence.
 
 use super::*;
+use brains_adapter_fs::private_file::{Credential, write};
+use std::{path::PathBuf, sync::RwLock};
+
+pub struct SecurityStore {
+    path: PathBuf,
+    registry: RwLock<RegistryFile>,
+    signing_key: [u8; 32],
+}
 
 impl SecurityStore {
     /// Load or create the registry at `data_dir/auth.json` and the signing
-    /// key at `data_dir/secret.key` (both 0600 on creation).
+    /// key at `data_dir/secret.key` (both 0600 on Unix).
     pub fn open(data_dir: &std::path::Path) -> DomainResult<Self> {
-        std::fs::create_dir_all(data_dir)
-            .map_err(|e| DomainError::Internal(format!("data dir: {e}")))?;
-        let path = data_dir.join("auth.json");
+        let path = Credential::Registry.path(data_dir);
         let registry = if path.exists() {
             let raw = std::fs::read_to_string(&path)
                 .map_err(|e| DomainError::Internal(format!("auth registry: {e}")))?;
@@ -19,13 +25,15 @@ impl SecurityStore {
                 tokens: Vec::new(),
                 revoked_sessions: BTreeMap::new(),
             };
-            write_private(
+            write(
                 &path,
-                &serde_json::to_vec_pretty(&registry).expect("serializes"),
+                serde_json::to_vec_pretty(&registry)
+                    .expect("serializes")
+                    .as_slice(),
             )?;
             registry
         };
-        let key_path = data_dir.join("secret.key");
+        let key_path = Credential::SigningKey.path(data_dir);
         let signing_key: [u8; 32] = if key_path.exists() {
             let raw = std::fs::read(&key_path)
                 .map_err(|e| DomainError::Internal(format!("secret key: {e}")))?;
@@ -35,7 +43,7 @@ impl SecurityStore {
             use rand::RngExt;
             let mut key = [0u8; 32];
             rand::rng().fill(&mut key);
-            write_private(&key_path, &key)?;
+            write(&key_path, key.as_slice())?;
             key
         };
         Ok(Self {
@@ -90,9 +98,11 @@ impl SecurityStore {
     }
 
     fn persist(&self, registry: &RegistryFile) -> DomainResult<()> {
-        write_private(
+        write(
             &self.path,
-            &serde_json::to_vec_pretty(registry).expect("serializes"),
+            serde_json::to_vec_pretty(registry)
+                .expect("serializes")
+                .as_slice(),
         )
     }
 
@@ -136,5 +146,41 @@ impl SecurityStore {
             &self.signing_key,
             format!("csrf:{cookie_value}").as_bytes(),
         ))
+    }
+}
+
+impl Security for SecurityStore {
+    fn authenticate(&self, token: &str) -> DomainResult<Principal> {
+        SecurityStore::authenticate(self, token)
+    }
+    fn authenticate_session(&self, cookie_value: &str) -> DomainResult<Principal> {
+        SecurityStore::authenticate_session(self, cookie_value)
+    }
+    fn issue_session(&self, auth: &AuthSource) -> DomainResult<(String, String, String)> {
+        SecurityStore::issue_session(self, auth)
+    }
+    fn csrf_for(&self, cookie_value: &str) -> String {
+        SecurityStore::csrf_for(self, cookie_value)
+    }
+    fn rotate_token<'a>(
+        &'a self,
+        auth: &'a AuthSource,
+        current: &'a str,
+        replacement: &'a str,
+    ) -> BoxFuture<'a, DomainResult<()>> {
+        Box::pin(async move {
+            self.mutate(|registry| {
+                registry.rotate_token(&self.signing_key, auth, current, replacement)
+            })
+        })
+    }
+    fn revoke_sessions<'a>(
+        &'a self,
+        auth: &'a AuthSource,
+        all: bool,
+    ) -> BoxFuture<'a, DomainResult<()>> {
+        Box::pin(async move {
+            self.mutate(|registry| registry.revoke_sessions(&self.signing_key, auth, all))
+        })
     }
 }

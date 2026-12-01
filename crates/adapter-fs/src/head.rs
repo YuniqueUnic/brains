@@ -1,21 +1,26 @@
 //! HEAD storage with cross-process compare-and-swap (design §9.3).
 
-use std::io::Seek;
+use std::{collections::HashMap, ffi::OsString, io::Seek, sync::Mutex};
 
 use fs2::FileExt;
 
 use brains_domain::{DomainError, DomainResult, Head, VaultPath};
 use brains_ports::{CasOutcome, ExpectedHead, HeadStore, StoredHead};
 
-use crate::{FsStore, atomic_write, lock_file, read_json_file};
+use crate::{FsStore, atomic_write, lock_file, read_open_json};
 
 pub struct FsHeadStore {
     store: FsStore,
+    // A digest identifies one immutable spelling. HEAD values always come from disk.
+    names: Mutex<HashMap<OsString, String>>,
 }
 
 impl FsHeadStore {
     pub fn new(store: FsStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            names: Default::default(),
+        }
     }
 
     pub fn store(&self) -> &FsStore {
@@ -23,39 +28,33 @@ impl FsHeadStore {
     }
 }
 
-fn parse_head(value: serde_json::Value) -> DomainResult<Head> {
-    serde_json::from_value::<Head>(value)
-        .map_err(|e| DomainError::StorageUnavailable(format!("corrupt HEAD record: {e}")))
+fn read_head(file: &std::path::Path) -> DomainResult<Option<StoredHead>> {
+    let handle = match std::fs::File::open(file) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(DomainError::StorageUnavailable(error.to_string())),
+    };
+    let head: Head = serde_json::from_value(read_open_json(file, handle)?)
+        .map_err(|e| DomainError::StorageUnavailable(format!("corrupt HEAD record: {e}")))?;
+    head.validate()?;
+    Ok(Some(StoredHead {
+        storage_token: head.revision.to_string(),
+        head,
+    }))
 }
 
 impl FsHeadStore {
     fn read_current(&self, path: &VaultPath) -> DomainResult<Option<StoredHead>> {
-        let file = self.store.head_file(path)?;
-        if !file.exists() {
-            return Ok(None);
-        }
-        // R2 raw backups retain zero-byte, conditionally written vacancy markers.
-        if std::fs::metadata(&file)
-            .map_err(|e| DomainError::StorageUnavailable(e.to_string()))?
-            .len()
-            == 0
+        let stored = read_head(&self.store.head_file(path)?)?;
+        if stored
+            .as_ref()
+            .is_some_and(|record| record.head.path != path.as_str())
         {
-            return Ok(None);
+            return Err(DomainError::StorageUnavailable(
+                "stored HEAD path differs from the requested path".into(),
+            ));
         }
-        let head = parse_head(read_json_file(&file)?)?;
-        head.validate()?;
-        if head.path != path.as_str() {
-            let message = format!("stored HEAD path differs from the requested spelling: {path}");
-            return Err(if cfg!(windows) {
-                DomainError::InvalidArgument(message)
-            } else {
-                DomainError::StorageUnavailable(message)
-            });
-        }
-        Ok(Some(StoredHead {
-            storage_token: head.revision.as_str().to_owned(),
-            head,
-        }))
+        Ok(stored)
     }
 }
 
@@ -216,30 +215,61 @@ impl FsHeadStore {
         after: Option<&str>,
         limit: usize,
     ) -> DomainResult<Vec<StoredHead>> {
-        let mut logical: Vec<String> = Vec::new();
-        collect_head_paths(&self.store.heads_dir(), &mut String::new(), &mut logical)?;
-        logical.sort();
+        let entries = std::fs::read_dir(self.store.heads_dir())
+            .map_err(|e| DomainError::StorageUnavailable(format!("list heads: {e}")))?;
+        let mut names = self.names.lock().map_err(|_| {
+            DomainError::StorageUnavailable("HEAD name inventory lock poisoned".into())
+        })?;
+        let mut previous = std::mem::take(&mut *names);
+        let mut selected = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| DomainError::StorageUnavailable(e.to_string()))?;
+            let file = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| DomainError::StorageUnavailable(e.to_string()))?;
+            if !kind.is_file() {
+                return Err(DomainError::StorageUnavailable(
+                    "unexpected directory or special file in native heads".into(),
+                ));
+            }
+            if file.extension() != Some(std::ffi::OsStr::new("json")) {
+                continue;
+            }
+            let name = entry.file_name();
+            let (path, fresh) = if let Some(path) = previous.remove(&name) {
+                (path, None)
+            } else {
+                let Some(record) = read_head(&file)? else {
+                    continue;
+                };
+                if self.store.head_file(&record.head.path())?.file_name() != Some(name.as_os_str())
+                {
+                    return Err(DomainError::StorageUnavailable(
+                        "HEAD filename differs from its path digest".into(),
+                    ));
+                }
+                (record.head.path.clone(), Some(record))
+            };
+            if after.is_none_or(|cursor| path.as_str() > cursor)
+                && prefix.is_none_or(|prefix| brains_domain::path::prefix_has(prefix, &path))
+            {
+                selected.push((path.clone(), fresh));
+            }
+            names.insert(name, path);
+        }
+        drop(names);
+        selected.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut out = Vec::new();
-        for key in logical {
-            if let Some(after) = after
-                && key.as_str() <= after
-            {
-                continue;
-            }
-            if let Some(prefix) = prefix
-                && !brains_domain::path::prefix_has(prefix, &key)
-            {
-                continue;
-            }
-            if out.len() >= limit {
+        for (path, fresh) in selected {
+            if out.len() == limit {
                 break;
             }
-            let path = match VaultPath::new(&key) {
-                Ok(p) => p,
-                Err(_) => continue, // stray file in heads/ never blocks listing
-            };
-            if let Some(stored) = self.read_current(&path)? {
-                out.push(stored);
+            if let Some(record) = match fresh {
+                Some(record) => Some(record),
+                None => self.read_current(&VaultPath::trusted(path))?,
+            } {
+                out.push(record);
             }
         }
         Ok(out)
@@ -252,7 +282,6 @@ impl FsHeadStore {
         expected: &ExpectedHead,
         new_head: &Head,
     ) -> DomainResult<CasOutcome> {
-        crate::paths::check_spelling(&self.store.heads_dir(), &format!("{}.json", path.as_str()))?;
         let matches = match (self.read_current(path)?, expected) {
             (None, ExpectedHead::Absent) => true,
             (None, ExpectedHead::StorageToken(_)) => false,
@@ -271,46 +300,4 @@ impl FsHeadStore {
         atomic_write(target, &bytes)?;
         Ok(CasOutcome::Committed)
     }
-}
-
-fn collect_head_paths(
-    dir: &std::path::Path,
-    relative: &mut String,
-    out: &mut Vec<String>,
-) -> DomainResult<()> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(DomainError::StorageUnavailable(format!(
-                "heads dir {}: {e}",
-                dir.display()
-            )));
-        }
-    };
-    let mut names: Vec<std::ffi::OsString> = entries
-        .map(|e| e.map(|entry| entry.file_name()))
-        .collect::<Result<_, _>>()
-        .map_err(|e| DomainError::StorageUnavailable(format!("list HEAD entries: {e}")))?;
-    names.sort();
-    for name in names {
-        let name = name.to_string_lossy().into_owned();
-        let child_rel = if relative.is_empty() {
-            name.clone()
-        } else {
-            format!("{relative}/{name}")
-        };
-        let child_path = dir.join(&name);
-        if child_path.is_dir() {
-            collect_head_paths(&child_path, &mut child_rel.clone(), out)?;
-        } else if let Some(key) = child_rel.strip_suffix(".json")
-            && std::fs::metadata(&child_path)
-                .map_err(|e| DomainError::StorageUnavailable(e.to_string()))?
-                .len()
-                > 0
-        {
-            out.push(key.to_owned());
-        }
-    }
-    Ok(())
 }

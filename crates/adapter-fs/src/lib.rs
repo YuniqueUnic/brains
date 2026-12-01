@@ -1,12 +1,12 @@
 //! Filesystem content store (design §5.3, §7.1, §9.3). The on-disk layout is
-//! exactly the raw-backup layout, so a copy of this tree *is* a raw backup:
+//! native format v2. A cold copy can be restored to the same native format:
 //!
 //! ```text
 //! <base>/vaults/<vault>/
 //! ├── format.json
-//! ├── heads/<path>.json
+//! ├── heads/<sha256(logical-path)>.json
 //! ├── revisions/<revision>.json
-//! ├── blobs/<revision>/<file_name>
+//! ├── blobs/<sha256(content-key)>
 //! └── locks/<sha256(path)>.lock
 //! ```
 //!
@@ -16,14 +16,13 @@
 //! touch these files directly; they edit a checkout and push via the API.
 
 pub mod blob;
+mod format;
 pub mod head;
-mod paths;
+pub mod private_file;
 pub mod revision;
 
-use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(not(windows))]
 use sha2::{Digest, Sha256};
 
 use brains_domain::{DomainError, DomainResult};
@@ -62,23 +61,15 @@ impl FsStore {
     /// Open an existing store, requiring a matching format marker.
     pub fn open(base: &Path, vault: &str) -> DomainResult<Self> {
         validate_vault_name(vault)?;
+        let vault_dir = base.join("vaults").join(vault);
+        format::check(base, &vault_dir, vault)?;
         let store = Self {
-            vault_dir: base.join("vaults").join(vault),
+            vault_dir,
             vault: vault.to_owned(),
             _ownership: Self::acquire(base, false)?,
             head_changes: Default::default(),
             head_sequence: Default::default(),
         };
-        let format = read_json_file(&store.vault_dir.join("format.json"))
-            .map_err(|e| DomainError::StorageUnavailable(format!("store open failed: {e}")))?;
-        let ok = format.get("format").and_then(|v| v.as_str()) == Some("brains")
-            && format.get("format_version").and_then(|v| v.as_i64()) == Some(1)
-            && format.get("vault").and_then(|v| v.as_str()) == Some(vault);
-        if !ok {
-            return Err(DomainError::StorageUnavailable(
-                "unsupported or mismatched store format".into(),
-            ));
-        }
         Ok(store)
     }
 
@@ -92,35 +83,7 @@ impl FsStore {
             head_changes: Default::default(),
             head_sequence: Default::default(),
         };
-        for dir in [
-            store.heads_dir(),
-            store.revisions_dir(),
-            store.blobs_dir(),
-            store.locks_dir(),
-        ] {
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| DomainError::StorageUnavailable(format!("{}: {e}", dir.display())))?;
-        }
-        let format = serde_json::json!({
-            "format": "brains",
-            "format_version": 1,
-            "vault": vault,
-        });
-        let path = store.vault_dir.join("format.json");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    DomainError::StorageUnavailable("store already exists".into())
-                } else {
-                    DomainError::StorageUnavailable(format!("format.json: {e}"))
-                }
-            })?;
-        serde_json::to_writer_pretty(&mut file, &format)
-            .and_then(|()| file.sync_all().map_err(serde_json::Error::io))
-            .map_err(|e| DomainError::StorageUnavailable(format!("format.json: {e}")))?;
+        format::initialize(base, &store.vault_dir, vault)?;
         Ok(store)
     }
 
@@ -170,10 +133,11 @@ impl FsStore {
         self.vault_dir.join("locks")
     }
 
-    /// Storage file for a logical path: `heads/<path>.json`.
+    /// Storage file for a logical path: `heads/<sha256(logical-path)>.json`.
     pub fn head_file(&self, path: &brains_domain::VaultPath) -> DomainResult<PathBuf> {
-        paths::validate_name(path.as_str())?;
-        paths::join(&self.heads_dir(), &format!("{}.json", path.as_str()))
+        Ok(self
+            .heads_dir()
+            .join(format!("{}.json", digest(path.as_str()))))
     }
 
     pub fn revision_file(&self, revision: &brains_domain::HexId) -> PathBuf {
@@ -181,23 +145,24 @@ impl FsStore {
     }
 }
 
-/// Windows serializes namespace writes because distinct logical paths may alias
-/// the same directory entry. Unix keeps independent digest-named path locks.
+fn digest(identity: &str) -> String {
+    hex::encode(Sha256::digest(identity.as_bytes()))
+}
+
+/// The exact path bytes identify both the HEAD and its cross-process lock.
 pub fn lock_file(locks_dir: &Path, logical_path: &str) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let _ = logical_path;
-        locks_dir.join("namespace.lock")
-    }
-    #[cfg(not(windows))]
-    {
-        let digest = Sha256::digest(logical_path.as_bytes());
-        locks_dir.join(format!("{}.lock", hex::encode(digest)))
-    }
+    locks_dir.join(format!("{}.lock", digest(logical_path)))
 }
 
 pub(crate) fn read_json_file(path: &Path) -> DomainResult<serde_json::Value> {
-    let meta = std::fs::metadata(path)
+    let file = std::fs::File::open(path)
+        .map_err(|e| DomainError::StorageUnavailable(format!("{}: {e}", path.display())))?;
+    read_open_json(path, file)
+}
+
+fn read_open_json(path: &Path, file: std::fs::File) -> DomainResult<serde_json::Value> {
+    let meta = file
+        .metadata()
         .map_err(|e| DomainError::StorageUnavailable(format!("{}: {e}", path.display())))?;
     if meta.len() > 64 * 1024 {
         return Err(DomainError::StorageUnavailable(format!(
@@ -205,9 +170,7 @@ pub(crate) fn read_json_file(path: &Path) -> DomainResult<serde_json::Value> {
             path.display()
         )));
     }
-    let bytes = std::fs::read(path)
-        .map_err(|e| DomainError::StorageUnavailable(format!("{}: {e}", path.display())))?;
-    serde_json::from_slice(&bytes).map_err(|e| {
+    serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| {
         DomainError::StorageUnavailable(format!("corrupt JSON {}: {e}", path.display()))
     })
 }
