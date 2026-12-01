@@ -151,9 +151,14 @@ pub(super) fn exact_disk_path(root: &Path, path: &str) -> ClientResult<Option<Pa
         let mut found = None;
         for entry in parent.read_dir().map_err(io)? {
             let entry = entry.map_err(io)?;
-            if entry.file_name() == std::ffi::OsStr::new(segment) {
-                found = Some(entry);
-                break;
+            use unicode_normalization::UnicodeNormalization;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.nfc().eq(segment.nfc()))
+                && found.replace(entry).is_some()
+            {
+                return Err(crate::materialize::Collision::Local.error(path, segment));
             }
         }
         let Some(entry) = found else { return Ok(None) };
@@ -268,7 +273,9 @@ fn pending_snapshot(root: &Path, row: &StatusRow, manifest: &Manifest) -> Client
     let content = if row.local == Some(SideChange::Deleted) {
         Content::Trashed
     } else {
-        let bytes = crate::import::read_regular(root, &root.join(&row.path))?;
+        let file = exact_disk_path(root, &row.path)?
+            .ok_or_else(|| invalid("file disappeared during push"))?;
+        let bytes = crate::import::read_regular(root, &file)?;
         if brains_domain::kind::detect_kind(&row.path, &bytes) == brains_domain::FileKind::Note {
             Content::Markdown {
                 text: String::from_utf8(bytes).map_err(|e| invalid(&e.to_string()))?,
@@ -513,11 +520,14 @@ pub(super) fn push_moves(
             if &hash(&bytes) != desired {
                 return Err(invalid("committed bytes differ from the reviewed rewrite"));
             }
-            std::fs::write(root.join(&path), bytes).map_err(io)?;
+            let file = exact_disk_path(root, &path)?
+                .ok_or_else(|| invalid("working file disappeared during push"))?;
+            super::pull::replace_tracked(root, &file, &mirror.original, &bytes)?;
         }
         manifest.files.insert(
             path,
             BaseEntry {
+                origin_path: None,
                 revision,
                 sha256: desired.clone(),
                 state: "live".into(),
@@ -542,6 +552,7 @@ pub(super) fn push_moves(
         manifest.files.insert(
             m.source.clone(),
             BaseEntry {
+                origin_path: None,
                 revision,
                 sha256: String::new(),
                 state: "trashed".into(),

@@ -157,19 +157,3 @@ pub(super) fn expand(
         },
     })
 }
-
-/// Validate logical path spellings supplied by SDK callers. The store compares
-/// exact identities; portability checks belong to working-tree materialization.
-pub fn check_move_spellings<'a>(
-    stored_paths: impl IntoIterator<Item = &'a str>,
-    moves: &[FileMove],
-) -> DomainResult<()> {
-    for path in stored_paths {
-        VaultPath::new(path)?;
-    }
-    for step in moves {
-        VaultPath::new(&step.source)?;
-        VaultPath::new(&step.target)?;
-    }
-    Ok(())
-}

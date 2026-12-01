@@ -24,8 +24,6 @@ export function apply_rewrite(rewrite: string, text: string): string;
 
 export function candidate_queries(targets: string, mentions: string): string;
 
-export function check_move_spellings(paths: string, moves: string): void;
-
 export function heading_ids(markdown: string): string[];
 
 export function next_inverse_transfer(source: string, target: string): string;
@@ -50,7 +48,6 @@ export interface InitOutput {
     readonly __wbg_vaultreferences_free: (a: number, b: number) => void;
     readonly apply_rewrite: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly candidate_queries: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly check_move_spellings: (a: number, b: number, c: number, d: number) => [number, number];
     readonly copyhistory_accept: (a: number, b: number, c: number) => [number, number];
     readonly copyhistory_fork: (a: number) => number;
     readonly copyhistory_new: (a: number, b: number) => [number, number, number];

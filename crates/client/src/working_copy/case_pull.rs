@@ -1,24 +1,27 @@
-//! Recover a proven case-only move in an existing checkout. The journal pins
-//! tracked source identities; every run rechecks local bytes and store evidence.
+//! Pin a proven store move before changing names. A pending journal owns only
+//! the two rename hops and manifest entries. Ordinary pull owns content merges.
 mod placement;
 
-use super::{BaseEntry, Manifest, PullReport, invalid, io, pull, write_manifest};
+use super::{
+    BaseEntry, Manifest, Store, hash, invalid, io, pull, require_manifest, write_manifest,
+};
 use crate::{
     ClientResult,
-    endpoint::{FileEndpoint, read_verified},
-    materialize::LocalTree,
+    endpoint::FileEndpoint,
+    materialize::{Collision, LocalTree},
 };
-use brains_api_types::{Entry, RevisionDto};
+use brains_api_types::RevisionDto;
 use brains_domain::{HexId, VaultPath, path::prefix_has};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::File,
     path::Path,
 };
 use unicase::UniCase;
 
 const JOURNAL: &str = ".brain/pull-case-moves.json";
-pub(super) type Store = BTreeMap<String, Entry>;
+pub(super) const LOCK: &str = ".brain/pull-case.lock";
 
 #[derive(Deserialize, Serialize)]
 struct Row {
@@ -26,47 +29,110 @@ struct Row {
     target: String,
     base: BaseEntry,
     source_trash: HexId,
-    target_revision: HexId,
+    /// The destination revision corresponding to the working bytes, or the
+    /// historical source base if the source advanced before it moved.
+    target_base: BaseEntry,
+    previous_target: Option<BaseEntry>,
 }
+
 #[derive(Deserialize, Serialize)]
 struct Journal {
     nonce: HexId,
     rows: Vec<Row>,
+    /// Names the user had already applied before our first rename.
+    #[serde(default)]
+    initially_placed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_names: BTreeMap<String, String>,
+    /// Written after the original reaches the temporary name and before
+    /// publishing the destination. Abandon only reverses hops we performed.
+    #[serde(default)]
+    transferred: BTreeSet<String>,
 }
 
-fn collision(a: &str, b: &str) -> crate::ClientError {
-    invalid(&format!(
-        "portable path collision: {a:?} vs {b:?}. Push or stash local edits, or make a fresh checkout."
-    ))
+impl Journal {
+    fn save(&self, root: &Path) -> ClientResult<()> {
+        crate::filesystem::write_json_atomic(&root.join(JOURNAL), self)
+            .map_err(crate::ClientError::transport)
+    }
+
+    fn load(root: &Path, manifest: &Manifest) -> ClientResult<Self> {
+        let journal: Self =
+            serde_json::from_slice(&crate::import::read_regular(root, &root.join(JOURNAL))?)
+                .map_err(|e| invalid(&format!("invalid case-only pull journal: {e}")))?;
+        let mut paths = BTreeSet::new();
+        for row in &journal.rows {
+            for name in [&row.source, &row.target] {
+                VaultPath::new(name)?;
+                if !prefix_has(&manifest.prefix, name) || !paths.insert(name) {
+                    return Err(invalid("invalid case-only pull journal paths"));
+                }
+            }
+            if UniCase::new(&row.source) != UniCase::new(&row.target)
+                || !(manifest.files.get(&row.source) == Some(&row.base)
+                    && manifest.files.get(&row.target) == row.previous_target.as_ref()
+                    || manifest.files.get(&row.source) == Some(&tombstone(&row.source_trash))
+                        && manifest.files.get(&row.target) == Some(&row.target_base))
+            {
+                return Err(invalid(
+                    "case-only pull journal does not match the checkout manifest",
+                ));
+            }
+        }
+        Ok(journal)
+    }
+
+    fn update_manifest(&self, manifest: &mut Manifest, reverse: bool) {
+        for row in &self.rows {
+            if reverse {
+                manifest.files.insert(row.source.clone(), row.base.clone());
+                if let Some(previous) = &row.previous_target {
+                    manifest.files.insert(row.target.clone(), previous.clone());
+                } else {
+                    manifest.files.remove(&row.target);
+                }
+            } else {
+                manifest
+                    .files
+                    .insert(row.source.clone(), tombstone(&row.source_trash));
+                manifest
+                    .files
+                    .insert(row.target.clone(), row.target_base.clone());
+            }
+        }
+    }
 }
 
 pub(super) fn pending(root: &Path) -> ClientResult<bool> {
     root.join(JOURNAL).try_exists().map_err(io)
 }
 
-fn plan(manifest: &Manifest, store: &Store) -> ClientResult<Option<Journal>> {
-    let mut old = BTreeMap::new();
-    for (name, base) in &manifest.files {
-        if base.state == "live" && store.get(name).is_some_and(|e| e.state == "trashed") {
-            old.insert(UniCase::new(name.as_str()), (name, base));
+pub(super) fn checkout_lock(root: &Path) -> ClientResult<File> {
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(LOCK))
+        .map_err(io)?;
+    fs2::FileExt::try_lock_exclusive(&lock)
+        .map_err(|_| invalid("another pull or push is using this checkout"))?;
+    Ok(lock)
+}
+
+pub(super) fn pending_message(root: &Path) -> ClientResult<String> {
+    let journal = Journal::load(root, &require_manifest(root)?)?;
+    let mut message = format!(
+        "Case-only pull is incomplete. Run `bsx pull {}` to finish or `bsx pull --abandon-case-move {}` to restore the original spelling.",
+        root.display(),
+        root.display()
+    );
+    for step in placement::steps(&journal)? {
+        if let Some(path) = super::moves::exact_disk_path(root, &step.temporary)? {
+            message.push_str(&format!(" Tracked temporary path: {}.", path.display()));
         }
     }
-    let mut rows = Vec::new();
-    for entry in store.values().filter(|e| e.state == "live") {
-        if let Some(&(source, base)) = old.get(&UniCase::new(entry.path.as_str())) {
-            rows.push(Row {
-                source: source.clone(),
-                target: entry.path.clone(),
-                base: base.clone(),
-                source_trash: HexId::from_hex(&store[source].revision)?,
-                target_revision: HexId::from_hex(&entry.revision)?,
-            });
-        }
-    }
-    Ok((!rows.is_empty()).then(|| Journal {
-        nonce: HexId::generate(),
-        rows,
-    }))
+    Ok(message)
 }
 
 fn revision(endpoint: &dyn FileEndpoint, path: &str, id: &str) -> ClientResult<RevisionDto> {
@@ -77,206 +143,233 @@ fn revision(endpoint: &dyn FileEndpoint, path: &str, id: &str) -> ClientResult<R
     Ok(record)
 }
 
-/// A move commits a copy and a source trash under the same operation. Both
-/// immutable chains must also agree with the starting working-copy revision.
-fn prove(endpoint: &dyn FileEndpoint, row: &Row) -> ClientResult<()> {
-    let reject = || collision(&row.source, &row.target);
-    let trash = revision(endpoint, &row.source, row.source_trash.as_str())?;
+fn prove(
+    endpoint: &dyn FileEndpoint,
+    source: &str,
+    base: &BaseEntry,
+    trash_id: &HexId,
+    target: &brains_api_types::Entry,
+) -> ClientResult<BaseEntry> {
+    let reject = || Collision::Unproven.error(source, &target.path);
+    let trash = revision(endpoint, source, trash_id.as_str())?;
     if trash.action != "trash" || trash.operation_id.is_none() {
         return Err(reject());
     }
-    let mut copy = revision(endpoint, &row.target, row.target_revision.as_str())?;
-    while copy.generation > 1 {
-        let parent = copy.parent.as_deref().ok_or_else(reject)?;
-        let previous = revision(endpoint, &row.target, parent)?;
-        if previous.generation != copy.generation - 1 {
+    let parent = |child: &RevisionDto| -> ClientResult<RevisionDto> {
+        let id = child.parent.as_deref().ok_or_else(reject)?;
+        let older = revision(endpoint, &child.path, id)?;
+        if older.generation != child.generation - 1 {
             return Err(reject());
         }
-        copy = previous;
+        Ok(older)
+    };
+    let mut copy = revision(endpoint, &target.path, &target.revision)?;
+    while copy.generation > 1 {
+        copy = parent(&copy)?;
     }
     let origin = copy.copied_from.as_ref().ok_or_else(reject)?;
     if copy.action != "copy"
         || copy.operation_id != trash.operation_id
-        || origin.path != row.source
+        || origin.path != source
         || trash.parent.as_ref() != Some(&origin.revision)
     {
         return Err(reject());
     }
-    let mut original = revision(endpoint, &row.source, &origin.revision)?;
-    while original.revision != row.base.revision {
-        let parent = original.parent.as_deref().ok_or_else(reject)?;
-        let previous = revision(endpoint, &row.source, parent)?;
-        if previous.generation != original.generation - 1 {
-            return Err(reject());
-        }
-        original = previous;
-    }
-    if original.content.is_none_or(|v| v.sha256 != row.base.sha256) {
+    let mut original = parent(&trash)?;
+    let copied = copy.content.as_ref().ok_or_else(reject)?;
+    if original
+        .content
+        .as_ref()
+        .is_none_or(|c| c.sha256 != copied.sha256)
+    {
         return Err(reject());
     }
-    Ok(())
+    while original.revision != base.revision {
+        original = parent(&original)?;
+    }
+    if original
+        .content
+        .as_ref()
+        .is_none_or(|c| c.sha256 != base.sha256)
+    {
+        return Err(reject());
+    }
+    Ok(if copied.sha256 == base.sha256 {
+        BaseEntry {
+            revision: copy.revision,
+            origin_path: None,
+            ..base.clone()
+        }
+    } else {
+        BaseEntry {
+            origin_path: Some(source.to_owned()),
+            ..base.clone()
+        }
+    })
+}
+
+pub(super) struct PullContext<'a> {
+    pub endpoint: &'a dyn FileEndpoint,
+    pub root: &'a Path,
+    pub store: &'a Store,
+    pub dry_run: bool,
+}
+
+fn plan(ctx: &PullContext<'_>, manifest: &Manifest) -> ClientResult<Option<Journal>> {
+    let mut old = BTreeMap::new();
+    for (name, base) in &manifest.files {
+        if base.state == "live" && ctx.store.get(name).is_some_and(|e| e.state == "trashed") {
+            old.entry(UniCase::new(name.as_str()))
+                .or_insert_with(Vec::new)
+                .push((name, base));
+        }
+    }
+    if old.is_empty() {
+        return Ok(None);
+    }
+    crate::materialize::Materialization::prepare(
+        ctx.store
+            .values()
+            .filter(|e| e.state == "live")
+            .map(|e| e.path.as_str()),
+        None,
+        [],
+    )?;
+    let mut rows = Vec::new();
+    for entry in ctx.store.values().filter(|e| e.state == "live") {
+        let Some(candidates) = old.get(&UniCase::new(entry.path.as_str())) else {
+            continue;
+        };
+        let &[(source, base)] = candidates.as_slice() else {
+            return Err(Collision::Unproven.error(candidates[0].0, &entry.path));
+        };
+        let previous_target = manifest.files.get(&entry.path).cloned();
+        if previous_target.as_ref().is_some_and(|b| b.state == "live") {
+            return Err(Collision::Unproven.error(source, &entry.path));
+        }
+        let source_trash = HexId::from_hex(&ctx.store[source].revision)?;
+        let target_base = prove(ctx.endpoint, source, base, &source_trash, entry)?;
+        rows.push(Row {
+            source: source.clone(),
+            target: entry.path.clone(),
+            base: base.clone(),
+            source_trash,
+            target_base,
+            previous_target,
+        });
+    }
+    Ok((!rows.is_empty()).then(|| Journal {
+        nonce: HexId::generate(),
+        rows,
+        initially_placed: BTreeSet::new(),
+        original_names: BTreeMap::new(),
+        transferred: BTreeSet::new(),
+    }))
 }
 
 pub(super) fn reconcile(
-    endpoint: &dyn FileEndpoint,
-    root: &Path,
+    ctx: PullContext<'_>,
     manifest: &mut Manifest,
-    store: &Store,
-    disk: LocalTree,
-    dry_run: bool,
-    report: &mut PullReport,
+    resumed_disk: Option<LocalTree>,
+    renamed: &mut BTreeSet<String>,
 ) -> ClientResult<LocalTree> {
-    let saved = pending(root)?;
-    let journal: Journal = if saved {
-        serde_json::from_slice(&crate::import::read_regular(root, &root.join(JOURNAL))?)
-            .map_err(|e| invalid(&format!("invalid case-only pull journal: {e}")))?
-    } else if let Some(plan) = plan(manifest, store)? {
-        plan
-    } else {
+    let planned = plan(&ctx, manifest)?;
+    // Proof can require remote history reads. Inventory the current workspace
+    // after those reads, immediately before checking and journaling the move.
+    let disk = match resumed_disk {
+        Some(projected) => projected,
+        None => LocalTree::read(ctx.root)?,
+    };
+    let Some(mut journal) = planned else {
         return Ok(disk);
     };
-    let mut sources = BTreeSet::new();
-    let mut targets = BTreeSet::new();
-    let mut projected = manifest.clone();
-    for row in &journal.rows {
-        VaultPath::new(&row.source)?;
-        VaultPath::new(&row.target)?;
-        if !prefix_has(&manifest.prefix, &row.source)
-            || !prefix_has(&manifest.prefix, &row.target)
-            || !sources.insert(&row.source)
-            || !targets.insert(&row.target)
-            || row.source == row.target
-            || UniCase::new(&row.source) != UniCase::new(&row.target)
-            || !saved && !disk.files.contains_key(&row.source)
-        {
-            return Err(collision(&row.source, &row.target));
-        }
-        let tracked = manifest.files.get(&row.source);
-        if tracked != Some(&row.base)
-            && !tracked.is_some_and(|b| {
-                saved && b.state == "trashed" && b.revision == row.source_trash.as_str()
-            })
-        {
-            return Err(collision(&row.source, &row.target));
-        }
-        prove(endpoint, row)?;
-    }
     let steps = placement::steps(&journal)?;
-    let projected_disk = placement::project(&disk, &steps, &journal.rows)?;
+    let projected = placement::project(&disk, &steps, Some(&journal.rows))?;
     for row in &journal.rows {
-        let file = projected_disk
+        let file = projected
             .files
             .get(&row.target)
-            .ok_or_else(|| collision(&row.source, &row.target))?;
-        let actual = super::hash(&crate::import::read_regular(root, file)?);
-        let completed = manifest
-            .files
-            .get(&row.source)
-            .is_some_and(|b| b.state == "trashed")
-            && manifest
-                .files
-                .get(&row.target)
-                .is_some_and(|b| b.sha256 == actual);
-        if actual != row.base.sha256 && !completed {
-            // A crash can occur between writing the pinned target bytes and checkpointing the row.
-            let desired = revision(endpoint, &row.target, row.target_revision.as_str())?.content;
-            if !saved || desired.is_none_or(|c| c.sha256 != actual) {
-                return Err(collision(&row.source, &row.target));
-            }
-        }
-        projected
-            .files
-            .insert(row.source.clone(), tombstone(&row.source_trash));
-        projected.files.insert(
-            row.target.clone(),
-            BaseEntry {
-                state: "live".into(),
-                revision: row.target_revision.to_string(),
-                sha256: actual,
-            },
-        );
-        if !completed {
-            report.updated += 1;
-            report.removed += 1;
+            .ok_or_else(|| local_condition(&row.source, "tracked file is missing"))?;
+        if hash(&crate::import::read_regular(ctx.root, file)?) != row.base.sha256 {
+            return Err(local_condition(
+                &file
+                    .strip_prefix(ctx.root)
+                    .unwrap_or(file)
+                    .display()
+                    .to_string(),
+                "tracked file has local edits",
+            ));
         }
     }
-    // Check all incoming names and all existing disk entries before the first rename.
-    pull::materialization(root, &projected_disk, &projected, store)?;
+    let mut projected_manifest = manifest.clone();
+    journal.update_manifest(&mut projected_manifest, false);
+    pull::materialization(ctx.root, &projected, &projected_manifest, ctx.store)?;
+    placement::preflight(ctx.root, &steps, &mut journal)?;
+    renamed.extend(journal.rows.iter().map(|row| row.target.clone()));
+    if ctx.dry_run {
+        *manifest = projected_manifest;
+        return Ok(projected);
+    }
+    journal.save(ctx.root)?;
+    finish(ctx.root, manifest, &mut journal, false)?;
+    LocalTree::read(ctx.root)
+}
+
+pub(super) fn resume(
+    root: &Path,
+    manifest: &mut Manifest,
+    dry_run: bool,
+    renamed: &mut BTreeSet<String>,
+) -> ClientResult<Option<LocalTree>> {
+    let mut journal = Journal::load(root, manifest)?;
+    renamed.extend(journal.rows.iter().map(|row| row.target.clone()));
     if dry_run {
-        *manifest = projected;
-        return Ok(projected_disk);
+        let disk = placement::project(&LocalTree::read(root)?, &placement::steps(&journal)?, None)?;
+        journal.update_manifest(manifest, false);
+        return Ok(Some(disk));
     }
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join(".brain/pull-case.lock"))
-        .map_err(io)?;
-    fs2::FileExt::try_lock_exclusive(&lock)
-        .map_err(|_| invalid("another case-only pull is in progress"))?;
-    if pending(root)? != saved || super::require_manifest(root)? != *manifest {
-        return Err(invalid(
-            "checkout changed during case-only pull; rerun pull",
-        ));
+    finish(root, manifest, &mut journal, false)?;
+    Ok(None)
+}
+
+/// Restore only the spellings changed by this journal. No endpoint is needed.
+pub fn abandon(root: &Path) -> ClientResult<bool> {
+    require_manifest(root)?;
+    let _lock = checkout_lock(root)?;
+    if !pending(root)? {
+        return Ok(false);
     }
-    if saved {
-        let current: Journal =
-            serde_json::from_slice(&crate::import::read_regular(root, &root.join(JOURNAL))?)
-                .map_err(|e| invalid(&e.to_string()))?;
-        if current.nonce != journal.nonce {
-            return Err(invalid("case-only pull journal changed; rerun pull"));
+    let mut manifest = require_manifest(root)?;
+    let mut journal = Journal::load(root, &manifest)?;
+    finish(root, &mut manifest, &mut journal, true)?;
+    Ok(true)
+}
+
+fn finish(
+    root: &Path,
+    manifest: &mut Manifest,
+    journal: &mut Journal,
+    reverse: bool,
+) -> ClientResult<()> {
+    let steps = placement::steps(journal)?;
+    if reverse {
+        placement::reverse(root, &steps, journal)?;
+    } else {
+        for step in &steps {
+            step.apply(root, journal, false)?;
         }
     }
-    let fresh_disk = placement::project(&LocalTree::read(root)?, &steps, &journal.rows)?;
-    pull::materialization(root, &fresh_disk, &projected, store)?;
-    let pinned: BTreeMap<_, _> = journal
-        .rows
-        .iter()
-        .map(|row| {
-            (
-                row.target.as_str(),
-                projected.files[&row.target].sha256.as_str(),
-            )
-        })
-        .collect();
-    for (&name, &sha) in &pinned {
-        let file = fresh_disk
-            .files
-            .get(name)
-            .ok_or_else(|| invalid("tracked file disappeared during pull"))?;
-        pull::ensure_unchanged(root, file, sha)?;
-    }
-    if !saved {
-        crate::filesystem::write_json_atomic(&root.join(JOURNAL), &journal)
-            .map_err(crate::ClientError::transport)?;
-    }
-    for step in &steps {
-        step.apply(root, &steps, &pinned)?;
-    }
-    for row in &journal.rows {
-        let planned = &projected.files[&row.target];
-        let file = root.join(&row.target);
-        let (bytes, content) = read_verified(endpoint, &row.target, &planned.revision)?;
-        if planned.sha256 != content.sha256 {
-            pull::replace_tracked(root, &file, &planned.sha256, &bytes)?;
-        } else {
-            pull::ensure_unchanged(root, &file, &planned.sha256)?;
-        }
-        manifest
-            .files
-            .insert(row.source.clone(), tombstone(&row.source_trash));
-        manifest.files.insert(
-            row.target.clone(),
-            BaseEntry {
-                sha256: content.sha256,
-                ..planned.clone()
-            },
-        );
-        write_manifest(root, manifest)?;
-    }
+    journal.update_manifest(manifest, reverse);
+    write_manifest(root, manifest)?;
     std::fs::remove_file(root.join(JOURNAL)).map_err(io)?;
-    LocalTree::read(root)
+    brains_adapter_fs::fsync_dir(&root.join(".brain"))?;
+    Ok(())
+}
+
+fn local_condition(path: &str, reason: &str) -> crate::ClientError {
+    invalid(&format!(
+        "Proven case-only move cannot be applied at `{path}`: {reason}. Push or stash local changes before pulling."
+    ))
 }
 
 fn tombstone(id: &HexId) -> BaseEntry {
@@ -284,5 +377,6 @@ fn tombstone(id: &HexId) -> BaseEntry {
         revision: id.to_string(),
         sha256: String::new(),
         state: "trashed".into(),
+        origin_path: None,
     }
 }

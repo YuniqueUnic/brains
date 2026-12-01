@@ -20,7 +20,6 @@ pub use history::{HistoryPoint, HistoryRecord, HistoryWalk};
 pub use inverse::{InverseReceipt, InverseWrite, inverse_transfer};
 
 pub const PLAN_VERSION: u32 = 1;
-pub use moves::check_move_spellings;
 pub use references::{
     Backlinks, CandidateQueries, ReviewedLinks, candidate_queries, referrers, remaining_backlinks,
 };

@@ -291,6 +291,9 @@ enum Command {
     /// Update unmodified files from the store; report both-sides conflicts.
     Pull {
         directory: std::path::PathBuf,
+        /// Reverse a pending case-only rename without contacting the store.
+        #[arg(long, conflicts_with = "dry_run")]
+        abandon_case_move: bool,
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
@@ -441,6 +444,21 @@ pub(crate) fn run() -> i32 {
     }
     if let Command::Store { command } = cli.command {
         return store::run(command);
+    }
+    if let Command::Pull {
+        ref directory,
+        abandon_case_move: true,
+        json,
+        ..
+    } = cli.command
+    {
+        return match commands::working_copy::abandon(directory, json) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("bsx: {e}");
+                e.exit_code()
+            }
+        };
     }
     let mut config = match Config::load() {
         Ok(config) => config,
@@ -690,6 +708,7 @@ pub(crate) fn run() -> i32 {
             directory,
             dry_run,
             json,
+            ..
         } => commands::working_copy::pull(client, &directory, dry_run, json),
         Command::Push {
             directory,

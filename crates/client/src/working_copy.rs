@@ -14,6 +14,7 @@ mod case_pull;
 mod moves;
 mod pull;
 use crate::materialize::{LocalTree, Materialization};
+pub use case_pull::abandon as abandon_case_move;
 pub use moves::WorkingMove;
 pub use pull::pull;
 use std::collections::BTreeMap;
@@ -25,12 +26,17 @@ use sha2::{Digest, Sha256};
 use crate::endpoint::FileEndpoint;
 use crate::{ClientError, ClientResult, Precondition};
 
+type Store = BTreeMap<String, brains_api_types::Entry>;
+
 const MANIFEST_FORMAT: &str = "brains-working-copy";
 const MANIFEST_VERSION: u32 = 1;
 const MANIFEST_FILE: &str = ".brain/working-copy.json";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct BaseEntry {
+    /// Historical source of the merge base when the source advanced before it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_path: Option<String>,
     revision: String,
     sha256: String,
     #[serde(default)]
@@ -86,6 +92,8 @@ pub struct StatusReport {
     pub moves: Vec<WorkingMove>,
     pub rows: Vec<StatusRow>,
     pub clean: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_case_move: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -175,6 +183,7 @@ pub fn checkout(
             manifest.files.insert(
                 entry.path,
                 BaseEntry {
+                    origin_path: None,
                     revision: entry.revision,
                     sha256: content.sha256,
                     state: "live".into(),
@@ -182,6 +191,7 @@ pub fn checkout(
             );
         }
         write_manifest(staging, &manifest)?;
+        drop(case_pull::checkout_lock(staging)?);
         Ok(manifest.files.len())
     })
 }
@@ -195,21 +205,18 @@ fn status_with_detection(
     root: &Path,
     detect: bool,
 ) -> ClientResult<StatusReport> {
-    if case_pull::pending(root)? {
-        return Err(invalid(
-            "case-only pull is incomplete; rerun bsx pull for this checkout",
-        ));
-    }
+    let pending = case_pull::pending(root)?;
     let manifest = require_manifest(root)?;
     let local = LocalTree::read(root)?;
     let store = scoped_files(endpoint, &manifest)?;
-    changes(root, &manifest, &local.files, &store, detect)
+    let mut report = changes(root, &manifest, &local.files, &store, detect && !pending)?;
+    if pending {
+        report.pending_case_move = Some(case_pull::pending_message(root)?);
+    }
+    Ok(report)
 }
 
-fn scoped_files(
-    endpoint: &dyn FileEndpoint,
-    manifest: &Manifest,
-) -> ClientResult<BTreeMap<String, brains_api_types::Entry>> {
+fn scoped_files(endpoint: &dyn FileEndpoint, manifest: &Manifest) -> ClientResult<Store> {
     Ok(endpoint
         .files_under((!manifest.prefix.is_empty()).then_some(manifest.prefix.as_str()))?
         .into_iter()
@@ -222,7 +229,7 @@ fn changes(
     root: &Path,
     manifest: &Manifest,
     local: &BTreeMap<String, PathBuf>,
-    store: &BTreeMap<String, brains_api_types::Entry>,
+    store: &Store,
     detect: bool,
 ) -> ClientResult<StatusReport> {
     let mut report = StatusReport::default();
@@ -304,6 +311,10 @@ pub struct PushOptions {
 
 pub fn discard_plan(root: &Path, dry_run: bool) -> ClientResult<bool> {
     require_manifest(root)?;
+    let _lock = case_pull::checkout_lock(root)?;
+    if case_pull::pending(root)? {
+        return Err(invalid(&case_pull::pending_message(root)?));
+    }
     moves::discard(root, dry_run)
 }
 
@@ -317,15 +328,15 @@ pub fn push_with_options(
         update_links,
         detect_moves,
     } = options;
+    let endpoint = crate::retry::RetryingEndpoint::new(client, Default::default());
+    require_manifest(root)?;
+    let _lock = case_pull::checkout_lock(root)?;
+    if case_pull::pending(root)? {
+        return Err(invalid(&case_pull::pending_message(root)?));
+    }
     if moves::has_recovery(root) && !detect_moves {
         return Err(invalid(
             "A saved move is pending. Use bsx push DIR --discard-plan with the same checkout directory before publishing ordinary additions and deletions.",
-        ));
-    }
-    let endpoint = crate::retry::RetryingEndpoint::new(client, Default::default());
-    if case_pull::pending(root)? {
-        return Err(invalid(
-            "case-only pull is incomplete; rerun bsx pull for this checkout",
         ));
     }
     let mut manifest = require_manifest(root)?;
@@ -383,7 +394,8 @@ fn push_rows<'a>(
         let bytes;
         let intent = match change {
             SideChange::Added | SideChange::Modified => {
-                let disk = root.join(path);
+                let disk = moves::exact_disk_path(root, path)?
+                    .ok_or_else(|| invalid("file disappeared during push"))?;
                 bytes = crate::import::read_regular(root, &disk)?;
                 FileMutation::Put {
                     bytes: &bytes,
@@ -446,6 +458,7 @@ fn push_rows<'a>(
             manifest.files.insert(
                 path.clone(),
                 BaseEntry {
+                    origin_path: None,
                     revision: head.revision,
                     sha256,
                     state: head.state,
