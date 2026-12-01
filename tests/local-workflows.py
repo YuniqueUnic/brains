@@ -456,6 +456,10 @@ class LocalWorkflows(unittest.TestCase):
             self.cli.remote("remote", url, token)
             exercise_checkout_refactor(self.cli, "remote", self.root)
 
+    def test_scoped_move_provenance_and_bounded_archive_repair(self):
+        from provenance_workflow import exercise_native_provenance
+        exercise_native_provenance(self.root)
+
     def test_http_partial_move_and_killed_cli_resume_without_duplicate_copies(self):
         """A real copy followed by a 409 or process interruption resumes without copying twice."""
         from refactor_workflow import exercise_refactor_recovery

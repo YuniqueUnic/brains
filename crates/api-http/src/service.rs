@@ -23,6 +23,7 @@ mod conditional;
 mod dto;
 mod error;
 mod files;
+mod history;
 mod resources;
 mod semantic;
 mod session;

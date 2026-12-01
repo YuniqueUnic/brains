@@ -11,6 +11,9 @@ pub mod resources;
 pub mod settings;
 
 use brains_domain::path::normalize_prefix;
+use brains_ports::provenance::{
+    self, CopyTarget, CoveredChain, PathRange, ReceiptPage, TransferKey,
+};
 use std::future::Future;
 
 use brains_domain::{DomainError, DomainResult, FileKind};
@@ -223,6 +226,77 @@ impl From<LinkDbRow> for LinkRow {
 }
 
 impl IndexStore for D1Index {
+    fn covered_chain(
+        &self,
+        path: &str,
+        head: &str,
+    ) -> impl Future<Output = DomainResult<Option<CoveredChain>>> + Send {
+        SendFuture::new(async move {
+            let mut rows = self
+                .query::<CoveredChain>(
+                    "provenance coverage",
+                    provenance::COVERAGE,
+                    &[js_str(path), js_str(head)],
+                )
+                .await?;
+            Ok(rows.pop())
+        })
+    }
+
+    fn index_receipts(&self, page: &ReceiptPage) -> impl Future<Output = DomainResult<()>> + Send {
+        SendFuture::new(async move {
+            if !page.receipts.is_empty() {
+                let json = serde_json::to_string(&page.receipts).expect("receipts serialize");
+                self.execute(
+                    "provenance receipts",
+                    provenance::WRITE_RECEIPTS,
+                    &[js_str(&page.chain), js_str(&json)],
+                )
+                .await?;
+            }
+            if let Some(head) = &page.publish {
+                self.execute(
+                    "provenance watermark",
+                    provenance::PUBLISH,
+                    &[
+                        js_str(&head.path),
+                        js_str(&page.chain),
+                        js_str(&head.revision),
+                        js_num(head.generation),
+                        js_str(&head.root),
+                    ],
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn matched_copies(
+        &self,
+        key: &TransferKey<'_>,
+        source_chain: &str,
+        source_generation: i64,
+        ranges: &[PathRange],
+    ) -> impl Future<Output = DomainResult<Vec<CopyTarget>>> + Send {
+        SendFuture::new(async move {
+            let ranges = serde_json::to_string(ranges).expect("path ranges serialize");
+            self.query(
+                "matched copies",
+                provenance::MATCHED_COPIES,
+                &[
+                    js_str(key.source),
+                    js_str(key.revision),
+                    js_str(key.operation),
+                    js_str(source_chain),
+                    js_num(source_generation),
+                    js_str(&ranges),
+                ],
+            )
+            .await
+        })
+    }
+
     fn full_text_search(&self) -> brains_domain::FullTextSearch {
         brains_domain::FullTextSearch::Fts5
     }

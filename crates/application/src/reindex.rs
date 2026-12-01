@@ -1,10 +1,13 @@
 //! Paged index rebuild (design §10.5): one bounded page per call, driven
 //! explicitly by the CLI/admin — never a promise of background completion.
 
-use brains_domain::{AccessLevel, DomainError, DomainResult, Endpoint, HexId, Principal};
+use brains_domain::{
+    AccessLevel, DomainError, DomainResult, Endpoint, HexId, Principal, VaultPath,
+};
 
 use crate::Vault;
 use crate::projection;
+use crate::provenance::rebuild::HistoryCursor;
 
 #[derive(Debug)]
 pub struct ReindexFailure {
@@ -46,7 +49,28 @@ where
                 Some(position)
             }
         };
-        let heads = self.heads.list(None, after.as_deref(), limit).await?;
+        let mut history = after
+            .as_deref()
+            .map(HistoryCursor::decode)
+            .transpose()?
+            .flatten();
+        let after_path = history.as_ref().map(|c| c.path.clone()).or(after.clone());
+        let mut heads = Vec::new();
+        if let Some(resume) = &history {
+            if let Some(stored) = self.current_head(&VaultPath::new(&resume.path)?).await? {
+                heads.push(stored);
+            } else {
+                // The path was purged between calls. Resume at its successor.
+                history = None;
+            }
+        }
+        if heads.len() < limit {
+            heads.extend(
+                self.heads
+                    .list(None, after_path.as_deref(), limit - heads.len())
+                    .await?,
+            );
+        }
         if after.is_none()
             && let Some(semantic) = &self.semantic
         {
@@ -54,10 +78,32 @@ where
         }
         let mut failed = Vec::new();
         let mut last_path: Option<String> = None;
+        let mut remaining = 32;
+        let mut processed = 0;
         for stored in &heads {
             last_path = Some(stored.head.path.clone());
-            match self.reindex_one(&stored.head.revision).await {
-                Ok(()) => {}
+            let progress = async {
+                let previous = history.take();
+                if !previous.as_ref().is_some_and(|c| c.covers(&stored.head)) {
+                    self.reindex_one(&stored.head.revision).await?;
+                }
+                self.rebuild_receipts(&stored.head, previous, &mut remaining)
+                    .await
+            }
+            .await;
+            match progress {
+                Ok(None) => processed += 1,
+                Ok(Some(resume)) => {
+                    return Ok(ReindexPageResult {
+                        processed,
+                        failed,
+                        next_cursor: Some(self.cursors.issue(
+                            Endpoint::Reindex,
+                            "reindex",
+                            &resume.encode(),
+                        )),
+                    });
+                }
                 Err(e) => failed.push(ReindexFailure {
                     path: stored.head.path.clone(),
                     code: e.code().to_owned(),
@@ -69,7 +115,7 @@ where
             .filter(|_| !exhausted)
             .map(|path| self.cursors.issue(Endpoint::Reindex, "reindex", &path));
         Ok(ReindexPageResult {
-            processed: heads.len() - failed.len(),
+            processed,
             failed,
             next_cursor,
         })

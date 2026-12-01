@@ -162,7 +162,27 @@ pub trait IndexStore {
     /// parser at the same generation, must never overwrite a newer row.
     fn upsert(&self, projection: &FileProjection) -> impl Future<Output = DomainResult<()>> + Send;
 
-    /// Drop the whole projection of one path (permanent delete): file row,
+    /// Get the indexed chain and root for this exact authoritative HEAD.
+    fn covered_chain(
+        &self,
+        path: &str,
+        head: &str,
+    ) -> impl Future<Output = DomainResult<Option<crate::provenance::CoveredChain>>> + Send;
+    /// Store a page of immutable receipts before publishing its optional watermark.
+    fn index_receipts(
+        &self,
+        page: &crate::provenance::ReceiptPage,
+    ) -> impl Future<Output = DomainResult<()>> + Send;
+    /// Return up to three visible copy roots paired with a trash in the covered source chain.
+    fn matched_copies(
+        &self,
+        key: &crate::provenance::TransferKey<'_>,
+        source_chain: &str,
+        source_generation: i64,
+        ranges: &[crate::provenance::PathRange],
+    ) -> impl Future<Output = DomainResult<Vec<crate::provenance::CopyTarget>>> + Send;
+
+    /// Drop the listing and search projection of one path (permanent delete): file row,
     /// FTS entry, links and tags. Missing path is fine — purge is idempotent
     /// at the index layer.
     fn remove_path(&self, path: &str) -> impl Future<Output = DomainResult<()>> + Send;

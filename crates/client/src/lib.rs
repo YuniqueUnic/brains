@@ -139,6 +139,15 @@ impl Library for BrainClient {
         self.expect_json(response)
     }
 
+    fn file_provenance(
+        &self,
+        path: &str,
+    ) -> ClientResult<brains_application::provenance::FileProvenance> {
+        let query = format!("path={}", urlencode(path));
+        let response = self.send(self.http.get(self.url("/api/v1/files/provenance", &query)))?;
+        self.expect_json(response)
+    }
+
     fn session(&self) -> ClientResult<Session> {
         let response = self.send(self.http.get(self.url("/api/v1/session", "")))?;
         self.expect_json(response)

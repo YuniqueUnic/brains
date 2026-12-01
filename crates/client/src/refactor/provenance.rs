@@ -1,9 +1,29 @@
-//! Read reachable move provenance using the existing paged history and immutable revision APIs.
+//! Use the instance's advertised provenance reader for move hints and copy ancestry.
 use super::{catalog::read_prefixes, scopes};
 use crate::{ClientResult, Library};
 use brains_api_types::{Entry, RevisionDto};
 use brains_application::listing::{ListQuery, ListSource};
 use brains_sdk::planner::{HistoryPoint, HistoryRecord, HistoryWalk};
+
+#[derive(Clone, Copy)]
+enum Reader {
+    Indexed,
+    Paged,
+    Unavailable,
+}
+
+impl Reader {
+    fn advertised(client: &dyn Library) -> ClientResult<Self> {
+        let features = client.capabilities()?.features;
+        Ok(if features.get("copy_provenance_index") == Some(&true) {
+            Self::Indexed
+        } else if features.get("copy_provenance_history_scan") == Some(&true) {
+            Self::Paged
+        } else {
+            Self::Unavailable
+        })
+    }
+}
 
 fn history_record(item: &RevisionDto) -> HistoryRecord {
     HistoryRecord {
@@ -144,6 +164,37 @@ pub struct MoveProvenance {
 }
 
 pub fn move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<MoveProvenance> {
+    match Reader::advertised(client)? {
+        Reader::Indexed => {
+            let view = client.file_provenance(&entry.path)?;
+            if view.head_revision != entry.revision || view.root_revision.is_none() {
+                return Ok(MoveProvenance {
+                    provenance_notice: Some(
+                        "move provenance is unconfirmed at this revision; reindex may be required"
+                            .into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+            Ok(MoveProvenance {
+                moved_from: view.moved_from,
+                moved_to: view.moved_to,
+                provenance_notice: None,
+            })
+        }
+        Reader::Paged => paged_move_provenance(client, entry),
+        Reader::Unavailable => Ok(MoveProvenance {
+            provenance_notice: Some(
+                "this instance does not advertise move provenance lookup".into(),
+            ),
+            ..Default::default()
+        }),
+    }
+}
+
+// Remove this reader and its scan budget when support for servers explicitly
+// advertising copy_provenance_history_scan ends. A failed indexed query never invokes it.
+fn paged_move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<MoveProvenance> {
     let mut result = MoveProvenance::default();
     let mut budget = SearchBudget {
         remaining: MAX_PROVENANCE_PAGES,

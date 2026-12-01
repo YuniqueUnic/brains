@@ -80,6 +80,15 @@ fn limit(value: usize, max: usize) -> ClientResult<()> {
     Ok(())
 }
 impl Library for LocalClient {
+    fn file_provenance(
+        &self,
+        path: &str,
+    ) -> ClientResult<brains_application::provenance::FileProvenance> {
+        Ok(block_on(
+            self.vault
+                .file_provenance(&self.principal, &VaultPath::new(path)?),
+        )?)
+    }
     fn capabilities(&self) -> ClientResult<Capabilities> {
         // Mutated only by the optional convert integration below.
         #[cfg_attr(not(feature = "convert"), allow(unused_mut))]

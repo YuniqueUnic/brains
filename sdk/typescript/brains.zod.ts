@@ -561,6 +561,20 @@ import { xjson } from "xidl-typescript-codec";
 
         });
 
+        export const FileProvenanceSchema = z.object({
+
+                head_revision: z.string(),
+
+                root_revision: z.string().nullish().transform((value) => value ?? undefined),
+
+                copied_from: CopiedFromSchema.nullish().transform((value) => value ?? undefined),
+
+                moved_from: z.string().nullish().transform((value) => value ?? undefined),
+
+                moved_to: z.string().nullish().transform((value) => value ?? undefined)
+
+        });
+
         export const RevisionSchema = z.object({
 
                 revision: z.string(),

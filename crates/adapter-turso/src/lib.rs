@@ -1,6 +1,9 @@
 //! Native derived index. Turso owns the schema and Tantivy index maintenance;
 //! D1 owns its SQLite schema. Both implement the same committed-HEAD projection.
 use brains_domain::path::normalize_prefix;
+use brains_ports::provenance::{
+    self, CopyTarget, CoveredChain, PathRange, ReceiptPage, TransferKey,
+};
 use futures::{executor::block_on, lock::Mutex};
 use turso::{Connection, IntoParams, Row, params};
 
@@ -59,6 +62,9 @@ impl TursoIndex {
             .map_err(index_err)?;
         let conn = database.connect().map_err(index_err)?;
         conn.execute_batch(SCHEMA_SQL).await.map_err(index_err)?;
+        conn.execute_batch(provenance::SCHEMA)
+            .await
+            .map_err(index_err)?;
         // Existing local index databases predate the meta projection; the
         // column is a rebuildable projection, so an idempotent ALTER closes
         // old files and a reindex refreshes their rows.
@@ -146,6 +152,75 @@ async fn query<T>(
     Ok(result)
 }
 impl IndexStore for TursoIndex {
+    async fn covered_chain(&self, path: &str, head: &str) -> DomainResult<Option<CoveredChain>> {
+        let conn = self.conn.lock().await;
+        let mut rows = query(&conn, provenance::COVERAGE, [path, head], |row| {
+            Ok(CoveredChain {
+                chain: row.get(0)?,
+                root: row.get(1)?,
+            })
+        })
+        .await
+        .map_err(index_err)?;
+        Ok(rows.pop())
+    }
+
+    async fn index_receipts(&self, page: &ReceiptPage) -> DomainResult<()> {
+        let conn = self.conn.lock().await;
+        if !page.receipts.is_empty() {
+            let json = serde_json::to_string(&page.receipts).expect("receipts serialize");
+            conn.execute(provenance::WRITE_RECEIPTS, [page.chain.as_str(), &json])
+                .await
+                .map_err(index_err)?;
+        }
+        if let Some(head) = &page.publish {
+            conn.execute(
+                provenance::PUBLISH,
+                params![
+                    head.path.as_str(),
+                    page.chain.as_str(),
+                    head.revision.as_str(),
+                    head.generation,
+                    head.root.as_str()
+                ],
+            )
+            .await
+            .map_err(index_err)?;
+        }
+        Ok(())
+    }
+
+    async fn matched_copies(
+        &self,
+        key: &TransferKey<'_>,
+        source_chain: &str,
+        source_generation: i64,
+        ranges: &[PathRange],
+    ) -> DomainResult<Vec<CopyTarget>> {
+        let conn = self.conn.lock().await;
+        let ranges = serde_json::to_string(ranges).expect("path ranges serialize");
+        query(
+            &conn,
+            provenance::MATCHED_COPIES,
+            params![
+                key.source,
+                key.revision,
+                key.operation,
+                source_chain,
+                source_generation,
+                ranges
+            ],
+            |row| {
+                Ok(CopyTarget {
+                    path: row.get(0)?,
+                    revision: row.get(1)?,
+                })
+            },
+        )
+        .await
+        .map_err(index_err)
+    }
+
     fn full_text_search(&self) -> FullTextSearch {
         Self::FULL_TEXT_SEARCH
     }

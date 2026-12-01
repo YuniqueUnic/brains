@@ -9,7 +9,7 @@ pub(crate) fn cat(client: &dyn Library, path: &str) -> ClientResult<i32> {
             if let Some(entry) =
                 client.current_entry(path, brains_application::listing::ListSource::Store)?
             {
-                eprintln!("Searching history for the move destination of {path}…");
+                eprintln!("Checking the move destination of {path}…");
                 let provenance = brains_client::refactor::move_provenance(client, &entry)?;
                 if let Some(target) = provenance.moved_to {
                     error.message = format!("{path} moved to {target}");
@@ -41,7 +41,7 @@ pub(crate) fn stat(client: &dyn Library, path: &str, json: bool) -> ClientResult
         other => (other?, None),
     };
     if trashed.is_some() {
-        eprintln!("Searching history for the move destination of {path}…");
+        eprintln!("Checking the move destination of {path}…");
     }
     let origin = brains_client::refactor::move_provenance(client, &entry)?;
     if let Some(mut error) = trashed

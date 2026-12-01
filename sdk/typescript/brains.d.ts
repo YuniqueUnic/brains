@@ -280,6 +280,13 @@ export namespace brains {
         path: string;
         revision: string;
     }
+    export interface FileProvenance {
+        head_revision: string;
+        root_revision?: string;
+        copied_from?: CopiedFrom;
+        moved_from?: string;
+        moved_to?: string;
+    }
     export interface Revision {
         revision: string;
         path: string;

@@ -395,7 +395,12 @@ where
             deleted,
             self.limits.max_text_bytes,
         );
-        let index_state = match self.index.upsert(&proj).await {
+        let projected = async {
+            self.index.upsert(&proj).await?;
+            self.index_committed_receipt(revision).await
+        }
+        .await;
+        let index_state = match projected {
             Ok(()) => IndexState::Ready,
             Err(_) => IndexState::Pending,
         };

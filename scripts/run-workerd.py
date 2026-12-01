@@ -125,6 +125,7 @@ def main():
                 (root / "wrangler.json").write_text(json.dumps(config))
                 token = secrets.token_urlsafe(32)
                 reader_token = secrets.token_urlsafe(32)
+                scoped_token = secrets.token_urlsafe(32)
                 variables = {
                     "TOKEN_REGISTRY_JSON": json.dumps(
                         {
@@ -142,6 +143,11 @@ def main():
                                     "id": "reader", "name": "isolated read-only verification", "enabled": True,
                                     "token_sha256": hashlib.sha256(reader_token.encode()).hexdigest(),
                                     "scopes": ["read:/"],
+                                },
+                                {
+                                    "id": "scoped-reader", "name": "isolated subtree reader", "enabled": True,
+                                    "token_sha256": hashlib.sha256(scoped_token.encode()).hexdigest(),
+                                    "scopes": ["read:visible"],
                                 }
                             ]
                         }
@@ -217,7 +223,8 @@ def main():
                         inspector.getsockname()[1],
                     )
                 base = f"{args.protocol}://127.0.0.1:{port}"
-                env.update(BRAINS_BASE_URL=base, BRAINS_E2E_TOKEN=token, BRAINS_E2E_READER_TOKEN=reader_token)
+                env.update(BRAINS_BASE_URL=base, BRAINS_E2E_TOKEN=token, BRAINS_E2E_READER_TOKEN=reader_token,
+                           BRAINS_E2E_SCOPED_TOKEN=scoped_token)
                 check_interrupt()
                 with (root / "worker.log").open("w") as log:
                     server = subprocess.Popen(

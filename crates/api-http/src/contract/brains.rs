@@ -480,6 +480,19 @@ pub mod brains {
     }
     impl CopiedFrom {}
     #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
+    pub struct FileProvenance {
+        pub head_revision: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub root_revision: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub copied_from: Option<CopiedFrom>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub moved_from: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub moved_to: Option<String>,
+    }
+    impl FileProvenance {}
+    #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, Default)]
     pub struct Revision {
         pub revision: String,
         pub path: String,
@@ -925,6 +938,10 @@ pub mod brains {
     )]
     #[async_trait::async_trait]
     pub trait Files {
+        async fn file_provenance(
+            &self,
+            path: String,
+        ) -> ::std::result::Result<FileProvenance, FilesFileProvenanceError>;
         async fn capabilities(&self) -> ::xidl_rust_axum::Result<Capabilities>;
         async fn resource_status(
             &self,
@@ -1036,6 +1053,167 @@ pub mod brains {
             body: SemanticReconcileRequest,
         ) -> ::std::result::Result<SemanticReconcileResult, FilesReconcileSemanticError>;
         async fn validate(&self) -> ::std::result::Result<(), FilesValidateError>;
+    }
+    /// Typed error channel for `file_provenance`: one variant per
+    /// declared `raises(...)` exception, plus the runtime fallback.
+    #[derive(Debug)]
+    pub enum FilesFileProvenanceError {
+        BadRequest(BadRequest),
+        Forbidden(Forbidden),
+        NotFound(NotFound),
+        ServiceUnavailable(ServiceUnavailable),
+        Internal(Internal),
+        QuotaExceeded(QuotaExceeded),
+        Framework(xidl_rust_axum::Error),
+    }
+    impl ::std::fmt::Display for FilesFileProvenanceError {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match self {
+                Self::BadRequest(_) => f.write_str("HTTP 400: BadRequest"),
+                Self::Forbidden(_) => f.write_str("HTTP 403: Forbidden"),
+                Self::NotFound(_) => f.write_str("HTTP 404: NotFound"),
+                Self::ServiceUnavailable(_) => f.write_str("HTTP 503: ServiceUnavailable"),
+                Self::Internal(_) => f.write_str("HTTP 500: Internal"),
+                Self::QuotaExceeded(_) => f.write_str("HTTP 429: QuotaExceeded"),
+                Self::Framework(err) => ::std::fmt::Display::fmt(err, f),
+            }
+        }
+    }
+    impl ::std::error::Error for FilesFileProvenanceError {
+        fn source(&self) -> Option<&(dyn ::std::error::Error + 'static)> {
+            match self {
+                Self::Framework(err) => Some(err),
+                _ => None,
+            }
+        }
+    }
+    impl From<xidl_rust_axum::Error> for FilesFileProvenanceError {
+        fn from(err: xidl_rust_axum::Error) -> Self {
+            Self::Framework(err)
+        }
+    }
+    impl ::xidl_rust_axum::axum::response::IntoResponse for FilesFileProvenanceError {
+        fn into_response(self) -> ::xidl_rust_axum::axum::response::Response {
+            match self {
+                Self::Framework(err) => {
+                    ::xidl_rust_axum::axum::response::IntoResponse::into_response(err)
+                }
+                Self::BadRequest(err) => {
+                    let body = match xidl_rust_axum::serde_json::to_vec(&err) {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return ::xidl_rust_axum::axum::response::IntoResponse::into_response(
+                                xidl_rust_axum::Error::new(500, format!("{err:?}")),
+                            );
+                        }
+                    };
+                    let body = ::xidl_rust_axum::axum::body::Body::from(body);
+                    let mut response = ::xidl_rust_axum::axum::response::Response::new(body);
+                    *response.status_mut() =
+                        ::xidl_rust_axum::axum::http::StatusCode::from_u16(400u16).unwrap();
+                    response.headers_mut().insert(
+                        ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                        ::xidl_rust_axum::axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+                Self::Forbidden(err) => {
+                    let body = match xidl_rust_axum::serde_json::to_vec(&err) {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return ::xidl_rust_axum::axum::response::IntoResponse::into_response(
+                                xidl_rust_axum::Error::new(500, format!("{err:?}")),
+                            );
+                        }
+                    };
+                    let body = ::xidl_rust_axum::axum::body::Body::from(body);
+                    let mut response = ::xidl_rust_axum::axum::response::Response::new(body);
+                    *response.status_mut() =
+                        ::xidl_rust_axum::axum::http::StatusCode::from_u16(403u16).unwrap();
+                    response.headers_mut().insert(
+                        ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                        ::xidl_rust_axum::axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+                Self::NotFound(err) => {
+                    let body = match xidl_rust_axum::serde_json::to_vec(&err) {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return ::xidl_rust_axum::axum::response::IntoResponse::into_response(
+                                xidl_rust_axum::Error::new(500, format!("{err:?}")),
+                            );
+                        }
+                    };
+                    let body = ::xidl_rust_axum::axum::body::Body::from(body);
+                    let mut response = ::xidl_rust_axum::axum::response::Response::new(body);
+                    *response.status_mut() =
+                        ::xidl_rust_axum::axum::http::StatusCode::from_u16(404u16).unwrap();
+                    response.headers_mut().insert(
+                        ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                        ::xidl_rust_axum::axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+                Self::ServiceUnavailable(err) => {
+                    let body = match xidl_rust_axum::serde_json::to_vec(&err) {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return ::xidl_rust_axum::axum::response::IntoResponse::into_response(
+                                xidl_rust_axum::Error::new(500, format!("{err:?}")),
+                            );
+                        }
+                    };
+                    let body = ::xidl_rust_axum::axum::body::Body::from(body);
+                    let mut response = ::xidl_rust_axum::axum::response::Response::new(body);
+                    *response.status_mut() =
+                        ::xidl_rust_axum::axum::http::StatusCode::from_u16(503u16).unwrap();
+                    response.headers_mut().insert(
+                        ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                        ::xidl_rust_axum::axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+                Self::Internal(err) => {
+                    let body = match xidl_rust_axum::serde_json::to_vec(&err) {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return ::xidl_rust_axum::axum::response::IntoResponse::into_response(
+                                xidl_rust_axum::Error::new(500, format!("{err:?}")),
+                            );
+                        }
+                    };
+                    let body = ::xidl_rust_axum::axum::body::Body::from(body);
+                    let mut response = ::xidl_rust_axum::axum::response::Response::new(body);
+                    *response.status_mut() =
+                        ::xidl_rust_axum::axum::http::StatusCode::from_u16(500u16).unwrap();
+                    response.headers_mut().insert(
+                        ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                        ::xidl_rust_axum::axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+                Self::QuotaExceeded(err) => {
+                    let body = match xidl_rust_axum::serde_json::to_vec(&err) {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return ::xidl_rust_axum::axum::response::IntoResponse::into_response(
+                                xidl_rust_axum::Error::new(500, format!("{err:?}")),
+                            );
+                        }
+                    };
+                    let body = ::xidl_rust_axum::axum::body::Body::from(body);
+                    let mut response = ::xidl_rust_axum::axum::response::Response::new(body);
+                    *response.status_mut() =
+                        ::xidl_rust_axum::axum::http::StatusCode::from_u16(429u16).unwrap();
+                    response.headers_mut().insert(
+                        ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                        ::xidl_rust_axum::axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+            }
+        }
     }
     /// Typed error channel for `resource_status`: one variant per
     /// declared `raises(...)` exception, plus the runtime fallback.
@@ -6541,6 +6719,42 @@ pub mod brains {
             }
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_FileProvenance {
+            pub head_revision: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub root_revision: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub copied_from: Option<__xidl_in_Files::brains_CopiedFrom>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub moved_from: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub moved_to: Option<String>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::FileProvenance> for brains_FileProvenance {
+            fn from(value: super::FileProvenance) -> Self {
+                Self {
+                    head_revision: value.head_revision,
+                    root_revision: value.root_revision,
+                    copied_from: value.copied_from.map(|value| value.into()),
+                    moved_from: value.moved_from,
+                    moved_to: value.moved_to,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_FileProvenance> for super::FileProvenance {
+            fn from(value: brains_FileProvenance) -> Self {
+                Self {
+                    head_revision: value.head_revision,
+                    root_revision: value.root_revision,
+                    copied_from: value.copied_from.map(|value| value.into()),
+                    moved_from: value.moved_from,
+                    moved_to: value.moved_to,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_Generated {
             pub by: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8734,6 +8948,42 @@ pub mod brains {
             }
         }
         #[derive(::serde::Serialize, ::serde::Deserialize)]
+        pub struct brains_FileProvenance {
+            pub head_revision: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub root_revision: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub copied_from: Option<__xidl_out_Files::brains_CopiedFrom>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub moved_from: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub moved_to: Option<String>,
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<super::FileProvenance> for brains_FileProvenance {
+            fn from(value: super::FileProvenance) -> Self {
+                Self {
+                    head_revision: value.head_revision,
+                    root_revision: value.root_revision,
+                    copied_from: value.copied_from.map(|value| value.into()),
+                    moved_from: value.moved_from,
+                    moved_to: value.moved_to,
+                }
+            }
+        }
+        #[allow(unused_variables, unreachable_code)]
+        impl From<brains_FileProvenance> for super::FileProvenance {
+            fn from(value: brains_FileProvenance) -> Self {
+                Self {
+                    head_revision: value.head_revision,
+                    root_revision: value.root_revision,
+                    copied_from: value.copied_from.map(|value| value.into()),
+                    moved_from: value.moved_from,
+                    moved_to: value.moved_to,
+                }
+            }
+        }
+        #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct brains_Generated {
             pub by: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10438,6 +10688,42 @@ pub mod brains {
             }
         }
     }
+    #[derive(::serde::Deserialize)]
+    struct FilesFileProvenanceRequestInQuery {
+        path: String,
+    }
+    #[derive(::serde::Deserialize)]
+    struct FilesFileProvenanceRequest {
+        path: String,
+    }
+    #[allow(clippy::manual_async_fn, unused_mut)]
+    impl<S> ::xidl_rust_axum::axum::extract::FromRequest<S> for FilesFileProvenanceRequest
+    where
+        S: Send + Sync,
+    {
+        type Rejection = ::xidl_rust_axum::Error;
+        fn from_request(
+            req: ::xidl_rust_axum::axum::extract::Request,
+            state: &S,
+        ) -> impl ::core::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+            async move {
+                let (mut parts, body) = req.into_parts();
+                let _ = &body;
+                let _ = state;
+                let ::xidl_rust_axum::axum_extra::extract::Query(xidl_query) = <::xidl_rust_axum::axum_extra::extract::Query<
+                    FilesFileProvenanceRequestInQuery,
+                > as ::xidl_rust_axum::axum::extract::FromRequestParts<
+                    S,
+                >>::from_request_parts(&mut parts, state)
+                    .await
+                    .map_err(|err| ::xidl_rust_axum::Error::new(400, err.to_string()))?;
+                let FilesFileProvenanceRequestInQuery { path } = xidl_query;
+                let xidl_headers = &parts.headers;
+                let _ = xidl_headers;
+                Ok(Self { path })
+            }
+        }
+    }
     pub type FilesUpdateResourceSettingsRequestInBody =
         __xidl_in_Files::brains_ResourceSettingsInput;
     #[derive(::serde::Deserialize)]
@@ -11630,6 +11916,10 @@ pub mod brains {
             let _svc = self.inner;
             xidl_rust_axum::axum::Router::new()
                 .route(
+                    "/files/provenance",
+                    xidl_rust_axum::axum::routing::get(Self::file_provenance),
+                )
+                .route(
                     "/capabilities",
                     xidl_rust_axum::axum::routing::get(Self::capabilities),
                 )
@@ -11701,6 +11991,53 @@ pub mod brains {
                     xidl_rust_axum::axum::routing::post(Self::validate),
                 )
                 .with_state(_svc)
+        }
+        #[allow(
+            clippy::let_and_return,
+            clippy::needless_return,
+            clippy::useless_conversion,
+            unused_mut,
+            unreachable_code,
+            clippy::let_unit_value,
+            unused_variables
+        )]
+        async fn file_provenance(
+            ::xidl_rust_axum::axum::extract::State(svc): ::xidl_rust_axum::axum::extract::State<
+                ::std::sync::Arc<T>,
+            >,
+            headers: ::xidl_rust_axum::axum::http::HeaderMap,
+            uri: ::xidl_rust_axum::axum::http::Uri,
+            request: FilesFileProvenanceRequest,
+        ) -> ::xidl_rust_axum::Result<::xidl_rust_axum::axum::response::Response> {
+            let _ = &headers;
+            if !xidl_rust_axum::http::accepts_media_type(&headers, "application/json") {
+                return Err(xidl_rust_axum::Error::not_acceptable());
+            }
+            let FilesFileProvenanceRequest { path } = request;
+            let path: String = path;
+            let mut resp = match svc.file_provenance(path).await {
+                Ok(resp_value) => {
+                    let mut resp = {
+                        let body_value: __xidl_out_Files::brains_FileProvenance = resp_value.into();
+                        let _ = &body_value;
+                        let body = xidl_rust_axum::SerializeFactory::new("application/json")
+                            .to_vec(&body_value)?;
+                        ::xidl_rust_axum::axum::response::Response::builder()
+                            .status(
+                                ::xidl_rust_axum::axum::http::StatusCode::from_u16(200).unwrap(),
+                            )
+                            .header(
+                                ::xidl_rust_axum::axum::http::header::CONTENT_TYPE,
+                                "application/json",
+                            )
+                            .body(::xidl_rust_axum::axum::body::Body::from(body))
+                            .map_err(|err| xidl_rust_axum::Error::new(500, format!("{err:?}")))?
+                    };
+                    resp
+                }
+                Err(err) => ::xidl_rust_axum::axum::response::IntoResponse::into_response(err),
+            };
+            Ok(resp)
         }
         #[allow(
             clippy::let_and_return,

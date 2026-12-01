@@ -245,6 +245,14 @@ struct CopiedFrom {
     string revision;
 };
 
+struct FileProvenance {
+    string head_revision;
+    @optional string root_revision;
+    @optional CopiedFrom copied_from;
+    @optional string moved_from;
+    @optional string moved_to;
+};
+
 struct Revision {
     string revision;
     string path;
@@ -578,6 +586,10 @@ struct SearchQuery {
 // cookie-driven mutations), so the interface declares no scheme.
 @no_security
 interface Files {
+    @get(path = "/files/provenance")
+    FileProvenance file_provenance(@query string path)
+        raises(BadRequest, Forbidden, NotFound, ServiceUnavailable, Internal, QuotaExceeded);
+
     // Instance capabilities and limits.
     @get(path = "/capabilities")
     Capabilities capabilities();

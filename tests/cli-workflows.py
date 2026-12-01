@@ -128,6 +128,10 @@ def exercise(root, source_mode, local_url=None, local_token=None):
         exercise_repeated_relations(cli, profile)
         exercise_path_subtrees(cli, profile)
     print("index: repeated links/tags update, search, backlinks and reindex passed on both endpoints")
+    if source_mode == "local":
+        from provenance_workflow import exercise_provenance
+        exercise_provenance(root, os.environ["BRAINS_BASE_URL"], os.environ["BRAINS_E2E_TOKEN"],
+                            os.environ["BRAINS_E2E_SCOPED_TOKEN"])
 
 
 def main():

@@ -93,6 +93,7 @@ pub(crate) fn mutation_result(
 pub(crate) fn revision_dto(
     rev: &brains_domain::Revision,
     commit_state: &str,
+    principal: &brains_domain::Principal,
 ) -> contract::Revision {
     contract::Revision {
         revision: rev.revision.as_str().to_owned(),
@@ -107,10 +108,14 @@ pub(crate) fn revision_dto(
             .restores_revision
             .as_ref()
             .map(|r| r.as_str().to_owned()),
-        copied_from: rev.copied_from.as_ref().map(|c| contract::CopiedFrom {
-            path: c.path.clone(),
-            revision: c.revision.as_str().to_owned(),
-        }),
+        copied_from: rev
+            .copied_from
+            .as_ref()
+            .filter(|c| principal.allows(brains_domain::AccessLevel::Read, &c.path))
+            .map(|c| contract::CopiedFrom {
+                path: c.path.clone(),
+                revision: c.revision.as_str().to_owned(),
+            }),
         commit_state: Some(commit_state.to_owned()),
         content: rev.content.as_ref().map(|c| contract::ContentRef {
             size: c.size,
