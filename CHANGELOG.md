@@ -27,6 +27,26 @@
 
 * `bsx cp`/`mv`/`patch`/`diff` help text no longer leaks internal planning annotations like `(P1)`.
 
+## [0.14.0](https://github.com/YuniqueUnic/brains/compare/v0.13.0...v0.14.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **api:** Rust SDK FilesClient::capabilities and SessionsClient::current now return FilesCapabilitiesError and SessionsCurrentError, respectively. Use the operation error enum (or propagate with ? into a general error) and handle BadRequest and Gone in exhaustive matches. Headerless HTTP clients continue using the 2026-12-01 contract with no code changes.
+* **sdk:** Direct callers of the generated TypeScript throw…Error methods must pass the HTTP status, decoded body and optional Headers in place of a Response. Ordinary endpoint calls keep their signatures.
+* **adapter-fs:** Native store format v1 requires offline migration. Stop writers and run bsx store migrate --from <old-data-dir> --to <new-data-dir> before pointing the local profile or server at the new data directory.
+
+### Features
+
+* **adapter-fs:** digest-addressed native store layout (format v2) ([#139](https://github.com/YuniqueUnic/brains/issues/139)) ([06c43ec](https://github.com/YuniqueUnic/brains/commit/06c43ecd5f1a5e52573a20d514de5fcbde07d404))
+* **api:** dated Brains-Version HTTP API ([#143](https://github.com/YuniqueUnic/brains/issues/143)) ([8545681](https://github.com/YuniqueUnic/brains/commit/8545681f8e2779c9164949b0c2641cb4951b8e0b))
+* **refactor:** allow case-only moves ([#140](https://github.com/YuniqueUnic/brains/issues/140)) ([c6cca4b](https://github.com/YuniqueUnic/brains/commit/c6cca4b9e52212d917f47cad0d161a153201c9b6))
+
+
+### Bug Fixes
+
+* **sdk:** upgrade xidl to 0.115.0 ([#142](https://github.com/YuniqueUnic/brains/issues/142)) ([eaaaa57](https://github.com/YuniqueUnic/brains/commit/eaaaa5781cf7f89b24a4f393e7710b19b5fe7ba8))
+
 ## [0.13.0](https://github.com/YuniqueUnic/brains/compare/v0.12.0...v0.13.0) (2026-12-01)
 
 
