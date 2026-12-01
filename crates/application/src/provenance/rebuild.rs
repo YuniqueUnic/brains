@@ -8,6 +8,8 @@ use crate::Vault;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 enum Walk {
+    /// Re-read the path when its authoritative HEAD changed during reservation.
+    Retry,
     /// Unpublished chain. Store receipts as we go and publish at its root.
     Initial,
     /// Prove the covered HEAD is this snapshot's ancestor before extending its chain.
@@ -49,8 +51,19 @@ impl HistoryCursor {
         }
     }
 
+    fn retry(head: &Head) -> Self {
+        Self::new(
+            &head.path,
+            &head.revision,
+            head.generation,
+            "",
+            "",
+            Walk::Retry,
+        )
+    }
+
     pub(crate) fn covers(&self, head: &Head) -> bool {
-        self.path == head.path && self.head == head.revision
+        self.walk != Walk::Retry && self.path == head.path && self.head == head.revision
     }
     pub(crate) fn encode(&self) -> String {
         // A logical path cannot contain NUL. Already issued path-only cursors remain valid.
@@ -77,16 +90,37 @@ impl<
     I: IndexStore + Send + Sync,
 > Vault<H, R, B, I>
 {
+    pub(crate) async fn clear_absent_index(&self, path: &VaultPath) -> DomainResult<()> {
+        let coverage = self.index.covered_chain(path.as_str()).await?;
+        if self.current_head(path).await?.is_none() {
+            self.index
+                .remove_path(path.as_str(), coverage.as_ref())
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn start_receipt_chain(
         &self,
         head: &Head,
         previous: Option<&CoveredChain>,
-    ) -> DomainResult<HistoryCursor> {
+    ) -> DomainResult<Option<HistoryCursor>> {
+        // A page may have listed an older snapshot before a writer published its successor.
+        let path = VaultPath::new(&head.path)?;
+        let Some(current) = self.current_head(&path).await? else {
+            self.clear_absent_index(&path).await?;
+            return Ok(None);
+        };
+        if current.head.revision != head.revision {
+            return Ok(Some(HistoryCursor::retry(&current.head)));
+        }
         let chain = HexId::generate();
         self.index
             .index_receipts(&ReceiptPage {
                 path: &head.path,
                 chain: chain.as_str(),
+                snapshot: head.revision.as_str(),
+                anchor: head.revision.as_str(),
                 start: Some(ChainStart {
                     head: head.revision.as_str(),
                     generation: head.generation,
@@ -96,14 +130,18 @@ impl<
                 publish: None,
             })
             .await?;
-        Ok(HistoryCursor::new(
+        if self.current_head(&path).await?.is_none() {
+            self.clear_absent_index(&path).await?;
+            return Ok(None);
+        }
+        Ok(Some(HistoryCursor::new(
             &head.path,
             &head.revision,
             head.generation,
             chain.as_str(),
             head.revision.as_str(),
             Walk::Initial,
-        ))
+        )))
     }
 
     pub(crate) async fn rebuild_receipts(
@@ -148,7 +186,10 @@ impl<
                 Walk::Verify,
             )
         } else {
-            self.start_receipt_chain(head, known).await?
+            match self.start_receipt_chain(head, known).await? {
+                Some(start) if start.walk == Walk::Initial => start,
+                other => return Ok(other),
+            }
         };
 
         let started_at_head = cursor.next == cursor.head;
@@ -159,7 +200,7 @@ impl<
                 if cursor.generation == base.generation {
                     if cursor.next.as_str() != base.head {
                         // A restored archive diverged. Release the old incarnation and its facts.
-                        return Ok(Some(self.start_receipt_chain(head, known).await?));
+                        return self.start_receipt_chain(head, known).await;
                     }
                     if cursor.walk == Walk::Verify && !started_at_head {
                         cursor.next = cursor.head.clone();
@@ -177,6 +218,8 @@ impl<
                         .index_receipts(&ReceiptPage {
                             path: &head.path,
                             chain: &cursor.chain,
+                            snapshot: cursor.head.as_str(),
+                            anchor: &cursor.anchor,
                             start: None,
                             receipts,
                             publish: None,
@@ -214,11 +257,11 @@ impl<
             .index_receipts(&ReceiptPage {
                 path: &head.path,
                 chain: &cursor.chain,
+                snapshot: cursor.head.as_str(),
+                anchor: &cursor.anchor,
                 start: None,
                 receipts,
                 publish: Some(CoveredHead {
-                    previous_head: &cursor.anchor,
-                    revision: cursor.head.as_str(),
                     generation: cursor.head_generation,
                     root: &root,
                 }),
@@ -227,7 +270,9 @@ impl<
 
         // A write can commit before coverage publication. Resume from the watermark we
         // just published, even when the writer could not yet inherit the chain.
-        let Some(current) = self.current_head(&VaultPath::new(&head.path)?).await? else {
+        let path = VaultPath::new(&head.path)?;
+        let Some(current) = self.current_head(&path).await? else {
+            self.clear_absent_index(&path).await?;
             return Ok(None);
         };
         if self

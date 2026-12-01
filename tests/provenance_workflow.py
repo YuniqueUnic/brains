@@ -32,7 +32,7 @@ def exercise_reader_selection(cli, base, token, source, target):
     upstream = urllib.parse.urlsplit(base)
     connection = HTTPSConnection if upstream.scheme == "https" else HTTPConnection
     calls = []
-    advertised = False
+    mode = "legacy"
 
     class ReaderFixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -49,10 +49,10 @@ def exercise_reader_selection(cli, base, token, source, target):
                 reply, status, media = res.read(), res.status, res.getheader("Content-Type")
             if route == "capabilities":
                 caps = json.loads(reply)
-                if not advertised:
+                if mode == "legacy":
                     caps["features"].pop("copy_provenance_index")
                 reply = json.dumps(caps).encode()
-            if route == "provenance" and advertised:
+            if route == "provenance" and mode == "failure":
                 status = 503
                 reply = b'{"error":{"code":"INDEX_UNAVAILABLE","message":"fixture index offline"}}'
             self.send_response(status)
@@ -71,7 +71,11 @@ def exercise_reader_selection(cli, base, token, source, target):
             assert cli.stat("legacy-reader", source)["moved_to"] == target
             assert "revisions" in calls and "provenance" not in calls, calls
             calls.clear()
-            advertised = True
+            mode = "indexed"
+            assert cli.stat("legacy-reader", source)["moved_to"] == target
+            assert calls.count("provenance") == 1 and "revisions" not in calls, calls
+            calls.clear()
+            mode = "failure"
             res = subprocess.run([str(cli.binary), "--profile", "legacy-reader", "stat", source, "--json"],
                                  env=cli.env, capture_output=True, timeout=30)
             assert res.returncode and b"fixture index offline" in res.stderr, res.stderr
@@ -190,6 +194,15 @@ def exercise_provenance(root, base, owner, scoped):
     replay(files[target][:2])
     run("reindex", "--all-pages")
     assert view(target)["root_revision"] == files[target][0]["revision"] and view(source)["moved_to"] == target
+    # Grow from a covered archive prefix across the per-request ancestry budget.
+    replay(files[target][2:])
+    gap = request("POST", "maintenance/reindex", document={"limit": 1})
+    assert gap["processed"] == 0 and gap["next_cursor"] and not gap["failed"], gap
+    while cursor := gap.get("next_cursor"):
+        gap = request("POST", "maintenance/reindex", document={"cursor": cursor})
+        assert not gap["failed"], gap
+    assert view(target)["head_revision"] == files[target][-1]["revision"]
+    assert view(target)["moved_from"] == source and not view(target)["reindex_required"]
     run("restore", source, "--revision", files[source][0]["revision"], "--if-revision", files[source][-1]["revision"])
     assert view(target)["moved_from"] == source and not view(source).get("moved_to")
 

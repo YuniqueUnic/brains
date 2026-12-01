@@ -176,7 +176,7 @@ async fn reindex_refreshes_old_projection_with_repeated_relations() {
         .unwrap();
     vault
         .index
-        .remove_path("source.md", Some(&chain.chain))
+        .remove_path("source.md", Some(&chain))
         .await
         .unwrap();
     vault.index.upsert(&old).await.unwrap();
@@ -231,7 +231,7 @@ async fn reindex_reparses_yaml_tags_without_republishing_the_document() {
         .unwrap();
     vault
         .index
-        .remove_path("quoted.md", Some(&chain.chain))
+        .remove_path("quoted.md", Some(&chain))
         .await
         .unwrap();
     vault.index.upsert(&old).await.unwrap();

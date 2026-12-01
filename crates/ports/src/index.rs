@@ -187,7 +187,7 @@ pub trait IndexStore {
     fn remove_path(
         &self,
         path: &str,
-        chain: Option<&str>,
+        chain: Option<&crate::provenance::CoveredChain>,
     ) -> impl Future<Output = DomainResult<()>> + Send;
 
     /// One bounded literal window (design §10.3). Rows are ordered by path;

@@ -263,7 +263,13 @@ impl IndexStore for D1Index {
                 self.execute(
                     "provenance receipts",
                     provenance::WRITE_RECEIPTS,
-                    &[js_str(page.chain), js_str(&json), js_str(page.path)],
+                    &[
+                        js_str(page.chain),
+                        js_str(&json),
+                        js_str(page.path),
+                        js_str(page.snapshot),
+                        js_str(page.anchor),
+                    ],
                 )
                 .await?;
             }
@@ -274,10 +280,10 @@ impl IndexStore for D1Index {
                     &[
                         js_str(page.path),
                         js_str(page.chain),
-                        js_str(head.revision),
+                        js_str(page.snapshot),
                         js_num(head.generation),
                         js_str(head.root),
-                        js_str(head.previous_head),
+                        js_str(page.anchor),
                     ],
                 )
                 .await?;
@@ -318,10 +324,14 @@ impl IndexStore for D1Index {
     fn remove_path(
         &self,
         path: &str,
-        chain: Option<&str>,
+        chain: Option<&CoveredChain>,
     ) -> impl Future<Output = DomainResult<()>> + Send {
         SendFuture::new(async move {
-            let params = [js_str(path), js_opt(chain)];
+            let params = [
+                js_str(path),
+                js_opt(chain.map(|c| c.chain.as_str())),
+                js_opt(chain.map(|c| c.head.as_str())),
+            ];
             self.execute("index remove", provenance::REMOVE_FILE, &params)
                 .await?;
             self.execute("release provenance chain", provenance::RELEASE, &params)

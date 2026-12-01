@@ -46,6 +46,8 @@ impl Receipt {
 pub struct ReceiptPage<'a> {
     pub path: &'a str,
     pub chain: &'a str,
+    pub snapshot: &'a str,
+    pub anchor: &'a str,
     pub start: Option<ChainStart<'a>>,
     pub receipts: Vec<(i64, Receipt)>,
     pub publish: Option<CoveredHead<'a>>,
@@ -74,8 +76,6 @@ impl CoveredChain {
 }
 
 pub struct CoveredHead<'a> {
-    pub previous_head: &'a str,
-    pub revision: &'a str,
     pub generation: i64,
     pub root: &'a str,
 }
@@ -113,5 +113,6 @@ pub const PUBLISH: &str = "UPDATE provenance_coverage SET head = ?3, generation 
     WHERE path = ?1 AND chain = ?2 AND head = ?6 AND (root IS NULL OR generation < ?4)";
 pub const MATCHED_COPIES: &str = include_str!("../../../migrations/provenance_destination.sql");
 pub const REMOVE_FILE: &str = "DELETE FROM files WHERE path = ?1 AND NOT EXISTS
-    (SELECT 1 FROM provenance_coverage WHERE path = ?1 AND chain IS NOT ?2)";
-pub const RELEASE: &str = "DELETE FROM provenance_coverage WHERE path = ?1 AND chain = ?2";
+    (SELECT 1 FROM provenance_coverage WHERE path = ?1 AND (chain IS NOT ?2 OR head IS NOT ?3))";
+pub const RELEASE: &str =
+    "DELETE FROM provenance_coverage WHERE path = ?1 AND chain = ?2 AND head = ?3";

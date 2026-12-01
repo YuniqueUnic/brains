@@ -60,7 +60,9 @@ where
             if let Some(stored) = self.current_head(&VaultPath::new(&resume.path)?).await? {
                 heads.push(stored);
             } else {
-                // The path was purged between calls. Resume at its successor.
+                // The path was purged between calls. Drain any late stage and resume at its successor.
+                self.clear_absent_index(&VaultPath::new(&resume.path)?)
+                    .await?;
                 history = None;
             }
         }
@@ -84,11 +86,19 @@ where
             last_path = Some(stored.head.path.clone());
             let progress = async {
                 let previous = history.take();
-                if !previous.as_ref().is_some_and(|c| c.covers(&stored.head)) {
+                let refresh_projection = !previous.as_ref().is_some_and(|c| c.covers(&stored.head));
+                let progress = self
+                    .rebuild_receipts(&stored.head, previous, &mut remaining)
+                    .await;
+                if refresh_projection
+                    && self
+                        .current_head(&VaultPath::new(&stored.head.path)?)
+                        .await?
+                        .is_some_and(|current| current.head.revision == stored.head.revision)
+                {
                     self.reindex_one(&stored.head.revision).await?;
                 }
-                self.rebuild_receipts(&stored.head, previous, &mut remaining)
-                    .await
+                progress
             }
             .await;
             match progress {

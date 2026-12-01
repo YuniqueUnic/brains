@@ -186,9 +186,12 @@ impl IndexStore for TursoIndex {
         }
         if !page.receipts.is_empty() {
             let json = serde_json::to_string(&page.receipts).expect("receipts serialize");
-            conn.execute(provenance::WRITE_RECEIPTS, [page.chain, &json, page.path])
-                .await
-                .map_err(index_err)?;
+            conn.execute(
+                provenance::WRITE_RECEIPTS,
+                [page.chain, &json, page.path, page.snapshot, page.anchor],
+            )
+            .await
+            .map_err(index_err)?;
         }
         if let Some(head) = &page.publish {
             conn.execute(
@@ -196,10 +199,10 @@ impl IndexStore for TursoIndex {
                 params![
                     page.path,
                     page.chain,
-                    head.revision,
+                    page.snapshot,
                     head.generation,
                     head.root,
-                    head.previous_head
+                    page.anchor
                 ],
             )
             .await
@@ -242,14 +245,28 @@ impl IndexStore for TursoIndex {
     fn full_text_search(&self) -> FullTextSearch {
         Self::FULL_TEXT_SEARCH
     }
-    async fn remove_path(&self, path: &str, chain: Option<&str>) -> DomainResult<()> {
+    async fn remove_path(&self, path: &str, chain: Option<&CoveredChain>) -> DomainResult<()> {
         let conn = self.conn.lock().await;
-        conn.execute(provenance::REMOVE_FILE, params![path, chain])
-            .await
-            .map_err(index_err)?;
-        conn.execute(provenance::RELEASE, params![path, chain])
-            .await
-            .map_err(index_err)?;
+        conn.execute(
+            provenance::REMOVE_FILE,
+            params![
+                path,
+                chain.map(|c| c.chain.as_str()),
+                chain.map(|c| c.head.as_str())
+            ],
+        )
+        .await
+        .map_err(index_err)?;
+        conn.execute(
+            provenance::RELEASE,
+            params![
+                path,
+                chain.map(|c| c.chain.as_str()),
+                chain.map(|c| c.head.as_str())
+            ],
+        )
+        .await
+        .map_err(index_err)?;
         Ok(())
     }
     async fn upsert(&self, projection: &FileProjection) -> DomainResult<()> {

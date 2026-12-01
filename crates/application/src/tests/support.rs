@@ -119,7 +119,7 @@ impl IndexStore for FlakyIndex {
     async fn remove_path(
         &self,
         path: &str,
-        chain: Option<&str>,
+        chain: Option<&brains_ports::provenance::CoveredChain>,
     ) -> brains_domain::DomainResult<()> {
         self.inner.remove_path(path, chain).await
     }

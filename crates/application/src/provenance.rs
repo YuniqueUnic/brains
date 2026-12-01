@@ -66,6 +66,16 @@ impl<
         if previous.as_ref().is_some_and(|c| c.covers(id)) {
             return Ok(());
         }
+        if revision.parent.is_none()
+            && self
+                .current_head(&VaultPath::new(&revision.path)?)
+                .await?
+                .is_none_or(|stored| stored.head.revision != revision.revision)
+        {
+            return Err(DomainError::IndexUnavailable(
+                "root changed during indexing".into(),
+            ));
+        }
         let (chain, root, start, expected) = match &revision.parent {
             None => (
                 id,
@@ -94,19 +104,28 @@ impl<
             .index_receipts(&ReceiptPage {
                 path: &revision.path,
                 chain,
+                snapshot: id,
+                anchor: expected,
                 start,
                 receipts: Receipt::from_revision(revision)
                     .map(|r| (revision.generation, r))
                     .into_iter()
                     .collect(),
                 publish: Some(CoveredHead {
-                    previous_head: expected,
-                    revision: id,
                     generation: revision.generation,
                     root,
                 }),
             })
             .await?;
+        if revision.parent.is_none() {
+            let path = VaultPath::new(&revision.path)?;
+            if self.current_head(&path).await?.is_none() {
+                self.clear_absent_index(&path).await?;
+                return Err(DomainError::IndexUnavailable(
+                    "path was purged during indexing".into(),
+                ));
+            }
+        }
         if self
             .index
             .covered_chain(&revision.path)

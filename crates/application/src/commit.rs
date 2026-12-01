@@ -267,8 +267,11 @@ where
         }
         let cleanup = async {
             let coverage = coverage?;
+            if self.current_head(path).await?.is_some() {
+                return Ok(());
+            }
             self.index
-                .remove_path(path.as_str(), coverage.as_ref().map(|c| c.chain.as_str()))
+                .remove_path(path.as_str(), coverage.as_ref())
                 .await
         }
         .await;
@@ -406,8 +409,13 @@ where
             self.limits.max_text_bytes,
         );
         let projected = async {
-            self.index.upsert(&proj).await?;
-            self.index_committed_receipt(revision).await
+            if revision.parent.is_none() {
+                self.index_committed_receipt(revision).await?;
+                self.index.upsert(&proj).await
+            } else {
+                self.index.upsert(&proj).await?;
+                self.index_committed_receipt(revision).await
+            }
         }
         .await;
         let index_state = match projected {
