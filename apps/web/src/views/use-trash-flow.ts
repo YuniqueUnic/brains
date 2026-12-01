@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, type Entry } from "../api/client";
@@ -31,7 +32,7 @@ export function useTrashFlow({
   setBatchRunning: (running: boolean) => void;
   /** Live-file revision lookup: the open editor's baseRevision wins. */
   entryRevision: (path: string) => string | undefined;
-  t: (key: string, vars?: Record<string, unknown>) => string;
+  t: TFunction<"workspace">;
 }) {
   const [trashSelected, setTrashSelected] = useState<string | null>(null);
   const [selecting, setSelecting] = useState(false);

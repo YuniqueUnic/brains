@@ -106,7 +106,7 @@ The same axum layer runs as a Worker over R2 (content) + D1 (file index and pers
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo install worker-build --locked
+cargo install worker-build --locked --version 0.9.0
 pnpm --dir apps/web build
 cd apps/worker
 RUSTFLAGS='--cfg getrandom_backend="wasm_js"' worker-build --release

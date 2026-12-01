@@ -515,7 +515,7 @@ fn html_to_markdown(html: &str) -> ClientResult<(String, Option<String>)> {
             retry_after: None,
         })?;
     let title = (!extraction.title.is_empty()).then_some(extraction.title);
-    let markdown = htmd::convert(&extraction.content).map_err(|e| ClientError {
+    let markdown = htmd::convert(extraction.content.as_ref()).map_err(|e| ClientError {
         status: 422,
         code: Some("INVALID_FORMAT".into()),
         message: format!("html-to-markdown conversion failed: {e}"),
