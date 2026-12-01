@@ -55,8 +55,10 @@ def exercise_case_moves(cli, root, url, owner, reader):
     spell(converged / prefix, "Team", "team")
     # Finder may create decomposed physical names for NFC store paths.
     spell(clean / prefix, "Café.md", unicodedata.normalize("NFD", "Café.md"))
-    (dirty / prefix / "Team/a.md").write_bytes(b"work in progress")
-    (untracked / prefix / "Team/local").mkdir()
+    dirty_path = Path(prefix, "Team", "a.md")
+    (dirty / dirty_path).write_bytes(b"work in progress")
+    untracked_path = Path(prefix, "Team", unicodedata.normalize("NFD", "Café"))
+    (untracked / untracked_path).mkdir()
     for old, new in (("Case.md", "case.md"), ("Team/", "team/"), ("Σ.md", "ς.md"), ("ſ.md", "s.md"), ("ﬃ.md", "ffi.md"), ("Café.md", "café.md")):
         planned = doc("mv", f"{prefix}/{old}", f"{prefix}/{new}", "--no-update-links", "--dry-run")
         saved = root / "case-plan.json"
@@ -65,11 +67,16 @@ def exercise_case_moves(cli, root, url, owner, reader):
         before = listing(prefix)
         call("mv", "--plan", saved)
         assert before == listing(prefix)
-    for directory, local_path, cause in ((dirty, "Team/a.md", b"local edits"), (untracked, "Team/local", b"untracked")):
+    for directory, local_path, cause in (
+        (dirty, dirty_path, b"local edits"),
+        (untracked, untracked_path, b"untracked"),
+    ):
         previous = files(directory)
         original_manifest = (directory / ".brain/working-copy.json").read_bytes()
         error = fails("pull", directory)
-        assert local_path.encode() in error and cause in error and b"stash" in error, error
+        assert os.fsencode(f"`{local_path}`") in error, error
+        assert cause in error and b"stash" in error, error
+        assert (directory / local_path).exists()
         assert files(directory) == previous and "Team" in os.listdir(directory / prefix)
         assert (directory / ".brain/working-copy.json").read_bytes() == original_manifest
         assert not (directory / ".brain/pull-case-moves.json").exists()

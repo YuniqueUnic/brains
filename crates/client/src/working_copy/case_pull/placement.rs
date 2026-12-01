@@ -78,6 +78,7 @@ fn eventual(path: &str, steps: &[Step]) -> String {
 }
 
 pub(super) fn project(
+    root: &Path,
     disk: &LocalTree,
     steps: &[Step],
     rows: Option<&[Row]>,
@@ -93,7 +94,8 @@ pub(super) fn project(
         let target = eventual(dir, steps);
         if owns(&target) && rows.is_some_and(|r| !r.iter().any(|r| under(&r.target, &target))) {
             return Err(local_condition(
-                dir,
+                root,
+                physical,
                 "directory contains untracked work or is empty",
             ));
         }
@@ -103,7 +105,8 @@ pub(super) fn project(
             .is_some()
         {
             return Err(local_condition(
-                dir,
+                root,
+                physical,
                 &format!("another directory already occupies {target}"),
             ));
         }
@@ -112,7 +115,8 @@ pub(super) fn project(
         let target = eventual(name, steps);
         if owns(&target) && rows.is_some_and(|r| !r.iter().any(|r| r.target == target)) {
             return Err(local_condition(
-                name,
+                root,
+                file,
                 "untracked file is inside the renamed folder",
             ));
         }
@@ -120,7 +124,8 @@ pub(super) fn project(
             || result.files.insert(target.clone(), file.clone()).is_some()
         {
             return Err(local_condition(
-                name,
+                root,
+                file,
                 &format!("another entry already occupies {target}"),
             ));
         }
@@ -149,9 +154,10 @@ pub(super) fn preflight(root: &Path, steps: &[Step], journal: &mut Journal) -> C
                 &original_location(name, &steps[..index], &journal.initially_placed),
             )
         };
-        if location(&step.temporary)?.is_some() {
+        if let Some(temporary) = location(&step.temporary)? {
             return Err(local_condition(
-                &step.temporary,
+                root,
+                &temporary,
                 "temporary name is occupied",
             ));
         }
@@ -172,17 +178,24 @@ pub(super) fn preflight(root: &Path, steps: &[Step], journal: &mut Journal) -> C
                 journal.initially_placed.insert(step.to.clone());
                 new
             }
-            (None, None) => return Err(local_condition(&step.from, "tracked entry is missing")),
-            (Some(_), Some(_)) => {
+            (None, None) => {
                 return Err(local_condition(
-                    &step.to,
+                    root,
+                    &root.join(&step.from),
+                    "tracked entry is missing",
+                ));
+            }
+            (Some(_), Some(new)) => {
+                return Err(local_condition(
+                    root,
+                    &new,
                     "both old and new spellings exist",
                 ));
             }
         };
         let kind = path.symlink_metadata().map_err(io)?.file_type();
         if !(step.directory && kind.is_dir() || !step.directory && kind.is_file()) {
-            return Err(local_condition(&step.from, "tracked entry changed type"));
+            return Err(local_condition(root, &path, "tracked entry changed type"));
         }
         let parent = path.parent().expect("entry inside checkout");
         if parents.insert(parent.to_owned()) {

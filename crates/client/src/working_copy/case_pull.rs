@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use unicase::UniCase;
 
@@ -284,19 +284,19 @@ pub(super) fn reconcile(
         return Ok(disk);
     };
     let steps = placement::steps(&journal)?;
-    let projected = placement::project(&disk, &steps, Some(&journal.rows))?;
+    let projected = placement::project(ctx.root, &disk, &steps, Some(&journal.rows))?;
     for row in &journal.rows {
-        let file = projected
-            .files
-            .get(&row.target)
-            .ok_or_else(|| local_condition(&row.source, "tracked file is missing"))?;
+        let file = projected.files.get(&row.target).ok_or_else(|| {
+            local_condition(
+                ctx.root,
+                &ctx.root.join(&row.source),
+                "tracked file is missing",
+            )
+        })?;
         if hash(&crate::import::read_regular(ctx.root, file)?) != row.base.sha256 {
             return Err(local_condition(
-                &file
-                    .strip_prefix(ctx.root)
-                    .unwrap_or(file)
-                    .display()
-                    .to_string(),
+                ctx.root,
+                file,
                 "tracked file has local edits",
             ));
         }
@@ -324,7 +324,12 @@ pub(super) fn resume(
     let mut journal = Journal::load(root, manifest)?;
     renamed.extend(journal.rows.iter().map(|row| row.target.clone()));
     if dry_run {
-        let disk = placement::project(&LocalTree::read(root)?, &placement::steps(&journal)?, None)?;
+        let disk = placement::project(
+            root,
+            &LocalTree::read(root)?,
+            &placement::steps(&journal)?,
+            None,
+        )?;
         journal.update_manifest(manifest, false);
         return Ok(Some(disk));
     }
@@ -366,9 +371,12 @@ fn finish(
     Ok(())
 }
 
-fn local_condition(path: &str, reason: &str) -> crate::ClientError {
+fn local_condition(root: &Path, path: &Path, reason: &str) -> crate::ClientError {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let native: PathBuf = relative.components().collect();
     invalid(&format!(
-        "Proven case-only move cannot be applied at `{path}`: {reason}. Push or stash local changes before pulling."
+        "Proven case-only move cannot be applied at `{}`: {reason}. Push or stash local changes before pulling.",
+        native.display()
     ))
 }
 
