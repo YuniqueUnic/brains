@@ -275,12 +275,11 @@ def exercise_checkout_refactor(cli, profile, root):
     saved.write_bytes(call("mv", "spelling/source.md", "archives/new.md", "--dry-run", "--json"))
     create("Archives/old.md", "Retired")
     call("rm", "Archives/old.md", "--force", "--if-revision", document("stat", "Archives/old.md")["revision"])
-    for args in [("mv", "spelling/source.md", "spelling/Source.md", "--dry-run"),
-                 ("mv", "--plan", str(saved))]:
-        rejected = subprocess.run([str(cli.binary), "--profile", profile, *args],
-                                  capture_output=True, env=cli.env, timeout=30)
-        assert rejected.returncode == 2 and b"old path keeps its history" in rejected.stderr
-    assert call("cat", "spelling/source.md") == b"Keep my history"
+    assert document("mv", "spelling/source.md", "spelling/Source.md", "--dry-run")["plan"]["moves"][0]["target"] == "spelling/Source.md"
+    call("mv", "--plan", str(saved))
+    assert call("cat", "archives/new.md") == b"Keep my history"
+    assert call("cat", "spelling/source.md", expected=3) == b""
+
 
 
 def exercise_checkout_collisions(cli, profile, root):

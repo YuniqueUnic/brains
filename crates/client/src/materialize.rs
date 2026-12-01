@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub(crate) struct LocalTree {
     pub files: BTreeMap<String, PathBuf>,
-    directories: HashSet<String>,
+    pub(crate) directories: HashSet<String>,
 }
 
 impl LocalTree {

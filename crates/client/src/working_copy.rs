@@ -10,6 +10,7 @@
 //! for files changed on both sides, using the same three-way text merge as
 //! `sync` where it is safe.
 
+mod case_pull;
 mod moves;
 mod pull;
 use crate::materialize::{LocalTree, Materialization};
@@ -28,7 +29,7 @@ const MANIFEST_FORMAT: &str = "brains-working-copy";
 const MANIFEST_VERSION: u32 = 1;
 const MANIFEST_FILE: &str = ".brain/working-copy.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct BaseEntry {
     revision: String,
     sha256: String,
@@ -36,7 +37,7 @@ struct BaseEntry {
     state: String, // "live" | "trashed"
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Manifest {
     format: String,
     version: u32,
@@ -194,6 +195,11 @@ fn status_with_detection(
     root: &Path,
     detect: bool,
 ) -> ClientResult<StatusReport> {
+    if case_pull::pending(root)? {
+        return Err(invalid(
+            "case-only pull is incomplete; rerun bsx pull for this checkout",
+        ));
+    }
     let manifest = require_manifest(root)?;
     let local = LocalTree::read(root)?;
     let store = scoped_files(endpoint, &manifest)?;
@@ -317,6 +323,11 @@ pub fn push_with_options(
         ));
     }
     let endpoint = crate::retry::RetryingEndpoint::new(client, Default::default());
+    if case_pull::pending(root)? {
+        return Err(invalid(
+            "case-only pull is incomplete; rerun bsx pull for this checkout",
+        ));
+    }
     let mut manifest = require_manifest(root)?;
     let mut status = status_with_detection(&endpoint, root, detect_moves)?;
     let (blocked, pending): (Vec<_>, Vec<_>) = status

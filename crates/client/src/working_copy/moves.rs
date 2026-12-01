@@ -35,13 +35,16 @@ pub(super) fn detect(
 ) -> ClientResult<Vec<WorkingMove>> {
     let mut added = BTreeMap::<String, Vec<&str>>::new();
     let mut deleted = BTreeMap::<String, Vec<&str>>::new();
+    let mut weak = BTreeSet::new();
     for row in rows {
         match row.local {
             Some(SideChange::Added) => {
                 let bytes = crate::import::read_regular(root, &local[&row.path])?;
-                if let Some(sha) = candidate_hash(&bytes) {
-                    added.entry(sha).or_default().push(&row.path);
+                let sha = hash(&bytes);
+                if std::str::from_utf8(&bytes).is_ok_and(|s| s.trim().is_empty()) {
+                    weak.insert(sha.clone());
                 }
+                added.entry(sha).or_default().push(&row.path);
             }
             Some(SideChange::Deleted) => {
                 deleted
@@ -77,12 +80,40 @@ pub(super) fn detect(
             .filter(|p| !prefix_has(&manifest.prefix, p))
             .collect();
         if outside.is_empty() {
-            if let ([source], [target]) = (sources.as_slice(), targets.as_slice()) {
+            if let ([source], [target]) = (sources.as_slice(), targets.as_slice())
+                && !weak.contains(&sha)
+            {
                 pairs.push(WorkingMove {
                     source: (*source).into(),
                     target: (*target).into(),
                     reason: "identical content".into(),
                 });
+            } else {
+                // Case-only spellings can disambiguate empty files or repeated bytes in a directory rename.
+                let mut by_name = BTreeMap::<unicase::UniCase<&str>, (Vec<&str>, Vec<&str>)>::new();
+                for source in sources {
+                    by_name
+                        .entry(unicase::UniCase::new(source))
+                        .or_default()
+                        .0
+                        .push(source);
+                }
+                for &target in targets {
+                    by_name
+                        .entry(unicase::UniCase::new(target))
+                        .or_default()
+                        .1
+                        .push(target);
+                }
+                for (sources, targets) in by_name.values() {
+                    if let ([source], [target]) = (sources.as_slice(), targets.as_slice()) {
+                        pairs.push(WorkingMove {
+                            source: (*source).into(),
+                            target: (*target).into(),
+                            reason: "identical content".into(),
+                        });
+                    }
+                }
             }
         } else {
             for source in sources {
@@ -112,22 +143,36 @@ struct Mirror {
     desired: String,
 }
 
-fn disk_hash(root: &Path, path: &str) -> ClientResult<Option<String>> {
-    let file = root.join(path);
-    match std::fs::symlink_metadata(&file) {
-        Ok(meta)
-            if meta.is_file()
-                && file
-                    .canonicalize()
-                    .map_err(io)?
-                    .starts_with(root.canonicalize().map_err(io)?) =>
-        {
-            Ok(Some(hash(&std::fs::read(file).map_err(io)?)))
+/// Directory entries preserve the user's spelling even on a case-insensitive disk.
+pub(super) fn exact_disk_path(root: &Path, path: &str) -> ClientResult<Option<PathBuf>> {
+    let mut parent = root.to_owned();
+    let mut segments = path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let mut found = None;
+        for entry in parent.read_dir().map_err(io)? {
+            let entry = entry.map_err(io)?;
+            if entry.file_name() == std::ffi::OsStr::new(segment) {
+                found = Some(entry);
+                break;
+            }
         }
-        Ok(_) => Ok(None),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io(e)),
+        let Some(entry) = found else { return Ok(None) };
+        if segments.peek().is_some() && !entry.file_type().map_err(io)?.is_dir() {
+            return Err(invalid("working-copy parent is not a directory"));
+        }
+        parent = entry.path();
     }
+    Ok(Some(parent))
+}
+
+fn disk_hash(root: &Path, path: &str) -> ClientResult<Option<String>> {
+    let Some(file) = exact_disk_path(root, path)? else {
+        return Ok(None);
+    };
+    if !std::fs::symlink_metadata(&file).map_err(io)?.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(hash(&crate::import::read_regular(root, &file)?)))
 }
 
 fn checkout_mirrors(
@@ -270,11 +315,7 @@ fn saved_plan(
 
 /// A pending remote mutation still needs the user's on-disk rename intent.
 fn local_intent(root: &Path, step: &FileMove, original: &str) -> ClientResult<()> {
-    let missing = match std::fs::symlink_metadata(root.join(&step.source)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(e) => return Err(io(e)),
-        Ok(_) => false,
-    };
+    let missing = exact_disk_path(root, &step.source)?.is_none();
     if missing && disk_hash(root, &step.target)?.as_deref() == Some(original) {
         Ok(())
     } else {

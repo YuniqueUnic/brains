@@ -59,7 +59,7 @@ bsx ls
 
 迁移重建普通检索索引，旧语义向量库不复制。已配置模型的 vault 进入等待重建状态。打开库、写入、搜索和后台维护均不会调用嵌入服务。检查模型、用量和预算后，显式执行 `bsx reindex --all-pages` 才会重新生成向量并可能产生费用。全部核对通过后，再把 profile 的 `data_dir` 或服务的 `--data-dir` 指向 NEW。
 
-迁移在 NEW 的父目录使用私有 `.brains-migrate-*` 目录暂存文件，Unix 权限为 0700。正常报错会自动清理。断电或强制终止可能留下旧的暂存目录。确认迁移进程已退出，核实它属于本次运行后，仅删除那个目录，再重新运行迁移。完整流程见 [ADR 0005](adr/0005-filesystem-logical-paths.md)。
+迁移在 NEW 的父目录使用私有 `.brains-migrate-*` 目录暂存文件，Unix 权限为 0700。正常报错会自动清理。断电或强制终止可能留下旧的暂存目录。确认迁移进程已退出，核实它属于本次运行后，仅删除那个目录，再重新运行迁移。完整流程见[升级指南](native-store-upgrade.md)和 [ADR 0005](adr/0005-filesystem-logical-paths.md)。
 
 ## CLI
 

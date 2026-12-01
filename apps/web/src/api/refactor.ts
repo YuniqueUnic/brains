@@ -1,5 +1,5 @@
 import {
-  applyRewrite, checkMoveSpellings, nextInverseTransfer, nextInverseWrite, nextMove, nextRewrite, planRefactor, remainingMoveLinks, rewriteDependencies,
+  applyRewrite, nextInverseTransfer, nextInverseWrite, nextMove, nextRewrite, planRefactor, remainingMoveLinks, rewriteDependencies,
   type Request, type FileMove, type InverseWrite, type NextStep, type Plan, type Receipt, type ReviewedDocument, type Snapshot,
 } from "../../../../sdk/planner";
 import { api, ApiError, randomOperationId, type RevisionDto } from "./client";
@@ -151,8 +151,6 @@ function auditErrors(links: Awaited<ReturnType<typeof remainingMoveLinks>>): str
 
 export async function applyMove({ plan, originals, documents, maxTextBytes }: ReviewedMove): Promise<MoveResult> {
   if ((await api.getCapabilities()).vault !== plan.review.vault) throw new Error("The reviewed vault has changed");
-  const paths = (await entries("store")).map(e => e.path);
-  await checkMoveSpellings(paths, plan.moves);
   const op = plan.review.operation_id;
   const result: MoveResult = { moved: [], notes: 0, links: 0, errors: [], undo: [] };
   const completed = new Set<string>();
@@ -261,7 +259,6 @@ export async function undoMove(review: ReviewedMove, writes: InverseWrite[]): Pr
   const movedPaths = new Map(reverse.map(m => [m.source, m.target]));
   const documents = review.documents.map(d => ({ path: movedPaths.get(d.path) ?? d.path, before: d.after, after: d.before }));
   const preflight = async (files: Map<string, Snapshot>) => {
-    await checkMoveSpellings([...files.keys()], reverse);
     for (const write of writes) {
       const top = await head(write.path);
       const step = nextInverseWrite(undoId, write, top && receipt(top));

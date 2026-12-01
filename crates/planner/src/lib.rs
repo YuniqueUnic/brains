@@ -164,7 +164,6 @@ pub fn plan(request: &Request, files: &[Snapshot]) -> DomainResult<Plan> {
             update_links,
         } => {
             let expansion = moves::expand(&files_by_path, sources, destination, *placement)?;
-            check_move_spellings(files_by_path.keys().copied(), &expansion.moves)?;
             let (rewrites, warnings) = rewrite::inspect(
                 &files_by_path,
                 &expansion.moves,
@@ -237,7 +236,6 @@ pub fn plan_file_moves(
         }
         patterns.extend(single.patterns);
     }
-    check_move_spellings(inventory.keys().copied(), moves)?;
     let (rewrites, warnings) = rewrite::inspect(&inventory, moves, None, patterns, update_links)?;
     let plan = Plan::Move {
         update_links,
@@ -300,7 +298,6 @@ impl Plan {
                         return Err(invalid("duplicate move source or target"));
                     }
                 }
-                check_move_spellings(sources.iter().copied(), moves)?;
                 let paths: BTreeSet<_> = sources.union(&targets).copied().collect();
                 if paths.len() != sources.len() + targets.len() {
                     return Err(invalid("move target collides with a selected source"));

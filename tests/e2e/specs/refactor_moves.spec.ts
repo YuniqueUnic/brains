@@ -18,10 +18,10 @@ async function renameInline(page: Page, source: string, target: string) {
 }
 
 describe("refactor-safe moves", () => {
-  it("follows the original note's history and undoes both the inline rename and its backlink", async ({ actor, page }) => {
+  it("follows history and undoes a case-only inline rename with its backlink", async ({ actor, page }) => {
     const directory = `rename-${randomUUID()}`;
     const source = `${directory}/before.md`;
-    const target = `${directory}/after.md`;
+    const target = `${directory}/Before.md`;
     const referrer = `${directory}/index.md`;
     const api = CallBrainsApi.using(Instance.baseUrl, Instance.token);
     actor.whoCan(api);
@@ -38,16 +38,12 @@ describe("refactor-safe moves", () => {
       SeedNoteViaApi(referrer, "[Guide](before.md#foo-bar)"),
       SignIn(), OpenNote(source),
     );
-    await renameInline(page, source, source.replace("before.md", "Before.md"));
-    const error = page.getByTestId("banner");
-    await expect(error).toContainText("old path keeps its history");
-    await error.getByRole("button", { name: "Close" }).click();
     await renameInline(page, source, target);
     const notice = page.locator("[data-sonner-toast]").filter({ hasText: "Updated 1 link in 1 note" });
     await expect(notice).toBeVisible();
     await notice.hover();
     await expect(page.getByTestId("editor-path")).toHaveText(target);
-    expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](after.md#foo-bar)");
+    expect((await api.getText(`file?path=${encodeURIComponent(referrer)}`)).body).toBe("[Guide](Before.md#foo-bar)");
     await page.getByRole("button", { name: "Preview", exact: true }).click();
     const reader = page.getByTestId("markdown-preview");
     expect(await reader.locator("h1,h2").evaluateAll(headings => headings.map(h => h.id))).toEqual(headingIds(markdown));

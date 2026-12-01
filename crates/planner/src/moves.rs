@@ -158,36 +158,18 @@ pub(super) fn expand(
     })
 }
 
-/// Tombstones keep the original spelling. A portable plan cannot reuse a
-/// differently cased file or implicit directory, even when its source moves.
+/// Validate logical path spellings supplied by SDK callers. The store compares
+/// exact identities; portability checks belong to working-tree materialization.
 pub fn check_move_spellings<'a>(
     stored_paths: impl IntoIterator<Item = &'a str>,
     moves: &[FileMove],
 ) -> DomainResult<()> {
-    use std::collections::BTreeMap;
-    use unicase::UniCase;
-    fn components(path: &str) -> impl Iterator<Item = &str> {
-        std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(parent, _)| parent))
+    for path in stored_paths {
+        VaultPath::new(path)?;
     }
-    let collision = |a: &str, b: &str| {
-        invalid(format!(
-            "case-insensitive path collision: {a} and {b}. Case-only renames are not supported yet because the old path keeps its history."
-        ))
-    };
-    let mut targets = BTreeMap::new();
-    for part in moves.iter().flat_map(|m| components(&m.target)) {
-        if let Some(other) = targets.insert(UniCase::new(part), part)
-            && other != part
-        {
-            return Err(collision(part, other));
-        }
-    }
-    for stored in stored_paths.into_iter().flat_map(components) {
-        if let Some(&planned) = targets.get(&UniCase::new(stored))
-            && planned != stored
-        {
-            return Err(collision(planned, stored));
-        }
+    for step in moves {
+        VaultPath::new(&step.source)?;
+        VaultPath::new(&step.target)?;
     }
     Ok(())
 }

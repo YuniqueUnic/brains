@@ -14,21 +14,19 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
     let mut manifest = require_manifest(root)?;
     let disk = LocalTree::read(root)?;
     let store = scoped_files(endpoint, &manifest)?;
-    let mut tree = Materialization::prepare(
-        store
-            .values()
-            .filter(|entry| entry.state == "live")
-            .map(|entry| entry.path.as_str()),
-        Some((root, &disk)),
-        manifest
-            .files
-            .iter()
-            .filter(|(_, base)| base.state != "trashed")
-            .map(|(path, _)| path.as_str()),
+    let mut result = PullReport::default();
+    let disk = super::case_pull::reconcile(
+        endpoint,
+        root,
+        &mut manifest,
+        &store,
+        disk,
+        dry_run,
+        &mut result,
     )?;
+    let mut tree = materialization(root, &disk, &manifest, &store)?;
     let local = &disk.files;
     let report = changes(root, &manifest, local, &store, false)?;
-    let mut result = PullReport::default();
     for row in &report.rows {
         let Some(base) = manifest.files.get(&row.path).cloned() else {
             // Added on both sides with no common base: a conflict, reported
@@ -160,6 +158,34 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
     Ok(result)
 }
 
+pub(super) fn materialization(
+    root: &Path,
+    disk: &LocalTree,
+    manifest: &Manifest,
+    store: &super::case_pull::Store,
+) -> ClientResult<Materialization> {
+    Materialization::prepare(
+        store
+            .values()
+            .filter(|entry| entry.state == "live")
+            .map(|entry| entry.path.as_str()),
+        Some((root, disk)),
+        manifest
+            .files
+            .iter()
+            .filter(|(_, base)| base.state != "trashed")
+            .map(|(path, _)| path.as_str()),
+    )
+    .map_err(|mut error| {
+        if error.message.contains("collision") {
+            error
+                .message
+                .push_str(". Push or stash local edits, or make a fresh checkout.");
+        }
+        error
+    })
+}
+
 fn checkpoint(
     root: &Path,
     manifest: &mut Manifest,
@@ -170,7 +196,7 @@ fn checkpoint(
     write_manifest(root, manifest)
 }
 
-fn ensure_unchanged(root: &Path, path: &Path, expected_sha: &str) -> ClientResult<()> {
+pub(super) fn ensure_unchanged(root: &Path, path: &Path, expected_sha: &str) -> ClientResult<()> {
     if hash(&crate::import::read_regular(root, path)?) != expected_sha {
         return Err(invalid(&format!("{} changed during pull", path.display())));
     }
@@ -178,7 +204,12 @@ fn ensure_unchanged(root: &Path, path: &Path, expected_sha: &str) -> ClientResul
 }
 
 /// Pull replaces only an exact tracked file whose reviewed contents still match.
-fn replace_tracked(root: &Path, path: &Path, expected_sha: &str, bytes: &[u8]) -> ClientResult<()> {
+pub(super) fn replace_tracked(
+    root: &Path,
+    path: &Path,
+    expected_sha: &str,
+    bytes: &[u8],
+) -> ClientResult<()> {
     use std::io::Write;
     let temp = path.with_file_name(format!(
         ".brains-pull-{}.tmp",
