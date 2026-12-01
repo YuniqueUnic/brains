@@ -27,6 +27,13 @@
 
 * `bsx cp`/`mv`/`patch`/`diff` help text no longer leaks internal planning annotations like `(P1)`.
 
+## [0.12.0](https://github.com/YuniqueUnic/brains/compare/v0.11.0...v0.12.0) (2026-12-01)
+
+
+### Features
+
+* **semantic:** add opt-in native vault retrieval with validated generations ([#129](https://github.com/YuniqueUnic/brains/issues/129)) ([b441dcc](https://github.com/YuniqueUnic/brains/commit/b441dcc4e0b54a41ec1de98876f2710db5295695))
+
 ## [0.11.0](https://github.com/YuniqueUnic/brains/compare/v0.10.0...v0.11.0) (2026-11-30)
 
 
