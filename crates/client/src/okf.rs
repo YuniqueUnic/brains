@@ -4,7 +4,7 @@
 //! `check`. Spec: OKF §6.1 root-relative links, §8 index files, §4.1/§5/§7
 //! frontmatter families.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::check::{CheckFinding, CheckReport};
@@ -12,6 +12,7 @@ use brains_format::{CheckRule, split_frontmatter};
 use serde::Serialize;
 
 use crate::endpoint::FileEndpoint;
+use crate::materialize::Materialization;
 use crate::{ClientError, ClientResult};
 
 /// Reserved OKF file names: generated as directory indexes/logs, imported as
@@ -21,10 +22,6 @@ pub const LOG_FILE: &str = "log.md";
 pub const OKF_VERSION: &str = "0.2";
 
 const DEFAULT_TYPE: &str = "Note";
-
-fn io(error: std::io::Error) -> ClientError {
-    ClientError::transport(format!("okf: {error}"))
-}
 
 fn invalid(message: &str) -> ClientError {
     ClientError::invalid("OKF_INVALID", message)
@@ -41,13 +38,16 @@ struct IndexEntry {
 /// Generate one directory's `index.md` body: a bulleted list of child notes
 /// (excluding reserved files) with titles and descriptions, root-relative
 /// links (OKF §6.1, §8).
-fn render_index(dir: &str, entries: &[IndexEntry]) -> String {
+fn render_index(dir: &str, entries: &[IndexEntry], version: Option<&str>) -> String {
     let heading = if dir.is_empty() {
         "# Index".to_owned()
     } else {
         format!("# Index — {dir}")
     };
     let mut frontmatter = "---\ntype: Index\n".to_owned();
+    if let Some(version) = version {
+        frontmatter.push_str(&format!("okf_version: \"{version}\"\n"));
+    }
     if !dir.is_empty() {
         frontmatter.push_str(&format!("title: Index — {dir}\n"));
     }
@@ -80,108 +80,104 @@ pub fn export_okf(
     output: &Path,
     with_log: bool,
 ) -> ClientResult<usize> {
-    if output.symlink_metadata().is_ok() {
-        return Err(invalid("output already exists"));
+    let files: Vec<_> = endpoint
+        .current_files()?
+        .into_iter()
+        .filter(|entry| entry.state == "live")
+        .collect();
+    let stored: BTreeSet<_> = files.iter().map(|entry| entry.path.as_str()).collect();
+    // An exact stored index or log owns that name. Every other generated name participates
+    // in the same preflight as the stored files, including their directory components.
+    let mut indexes = BTreeMap::<String, Vec<IndexEntry>>::new();
+    indexes.insert(INDEX_FILE.to_owned(), Vec::new());
+    for path in &stored {
+        if let Some(index) = concept_index(path) {
+            indexes.entry(index).or_default();
+        }
     }
-    let files = endpoint.current_files()?;
-    let mut written = 0usize;
-    // Collect per-directory concept entries for the indexes.
-    let mut by_dir: BTreeMap<String, Vec<IndexEntry>> = BTreeMap::new();
-    let mut logs: Vec<(String, String)> = Vec::new(); // (updated_at, line)
-    for entry in &files {
-        if entry.state != "live" {
-            continue;
-        }
-        let bytes = endpoint.revision_bytes(&entry.path, &entry.revision)?;
-        let (dir, name) = match entry.path.rsplit_once('/') {
-            Some((dir, name)) => (dir.to_owned(), name.to_owned()),
-            None => (String::new(), entry.path.clone()),
-        };
-        let is_markdown = name.ends_with(".md") || name.ends_with(".markdown");
-        let (fm_yaml, _) = if is_markdown {
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| invalid(&format!("{} is not UTF-8", entry.path)))?;
-            split_frontmatter(text)
-        } else {
-            (None, "")
-        };
-        let fm = fm_yaml.map(brains_format::frontmatter::parse);
-        if is_markdown && name != INDEX_FILE && name != LOG_FILE {
-            let title = fm
-                .as_ref()
-                .and_then(|fm| fm.title.clone())
-                .unwrap_or_else(|| name.clone());
-            let description = fm
-                .as_ref()
-                .and_then(|fm| fm.description.clone())
-                .unwrap_or_default();
-            by_dir.entry(dir.clone()).or_default().push(IndexEntry {
-                path: name.clone(),
-                title,
-                description,
-            });
-        }
-        let target = output.join(&entry.path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
-        }
-        std::fs::write(&target, &bytes).map_err(io)?;
-        written += 1;
-        logs.push((
-            entry.updated_at.clone().unwrap_or_default(),
-            entry.path.clone(),
-        ));
-    }
-    // Bundle-root index declares okf_version; children get plain indexes.
-    let mut dirs: Vec<String> = by_dir.keys().cloned().collect();
-    dirs.push(String::new());
-    for dir in dirs {
-        let entries = by_dir.get(&dir).cloned().unwrap_or_default();
-        let mut body = render_index(&dir, &entries);
-        if dir.is_empty() {
-            // Root index carries the OKF version declaration.
-            let type_line_end = body
-                .find("type: Index\n")
-                .map(|at| at + "type: Index\n".len())
-                .unwrap_or(0);
-            body.insert_str(type_line_end, &format!("okf_version: \"{OKF_VERSION}\"\n"));
-        }
-        let index_path = if dir.is_empty() {
-            output.join(INDEX_FILE)
-        } else {
-            output.join(dir).join(INDEX_FILE)
-        };
-        if index_path.exists() {
-            // A note explicitly named index.md was exported; keep the note
-            // (it wins as user content) and skip the generated index there.
-            continue;
-        }
-        std::fs::write(&index_path, body).map_err(io)?;
-        written += 1;
-    }
-    if with_log {
-        logs.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut body = String::from("---\ntype: Log\n---\n\n# Log\n\n");
-        let mut current_date = String::new();
-        for (updated_at, path) in &logs {
-            let date = updated_at.get(..10).unwrap_or("");
-            if date != current_date {
-                current_date = date.to_owned();
-                body.push_str(&format!("\n## {date}\n\n"));
+    indexes.retain(|path, _| !stored.contains(path.as_str()));
+    let generate_log = with_log && !stored.contains(LOG_FILE);
+    let mut tree = Materialization::prepare(
+        stored
+            .iter()
+            .copied()
+            .chain(indexes.keys().map(String::as_str))
+            .chain(generate_log.then_some(LOG_FILE)),
+        None,
+        [],
+    )?;
+    let written = files.len() + indexes.len() + usize::from(generate_log);
+
+    crate::export::publish_directory(output, |staging| {
+        let mut logs = Vec::new();
+        for entry in &files {
+            let bytes = endpoint.revision_bytes(&entry.path, &entry.revision)?;
+            let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
+            if is_markdown(name) {
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| invalid(&format!("{} is not UTF-8", entry.path)))?;
+                if let Some(entries) =
+                    concept_index(&entry.path).and_then(|key| indexes.get_mut(&key))
+                {
+                    let fm = split_frontmatter(text)
+                        .0
+                        .map(brains_format::frontmatter::parse);
+                    entries.push(IndexEntry {
+                        path: name.to_owned(),
+                        title: fm
+                            .as_ref()
+                            .and_then(|fm| fm.title.clone())
+                            .unwrap_or_else(|| name.to_owned()),
+                        description: fm.and_then(|fm| fm.description).unwrap_or_default(),
+                    });
+                }
             }
-            body.push_str(&format!("- {path}\n"));
+            tree.write_new(staging, &entry.path, &bytes)?;
+            if generate_log {
+                logs.push((
+                    entry.updated_at.as_deref().unwrap_or_default(),
+                    entry.path.as_str(),
+                ));
+            }
         }
-        let log_path = output.join(LOG_FILE);
-        if log_path.exists() {
-            // A user note named log.md was exported; it wins over the
-            // generated log (same policy as index.md).
-            written -= 1;
-        } else {
-            std::fs::write(&log_path, body).map_err(io)?;
-            written += 1;
+        for (path, entries) in indexes {
+            let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let body = render_index(dir, &entries, dir.is_empty().then_some(OKF_VERSION));
+            tree.write_new(staging, &path, body.as_bytes())?;
         }
+        if generate_log {
+            logs.sort_by(|a, b| b.0.cmp(a.0));
+            let mut body = String::from("---\ntype: Log\n---\n\n# Log\n\n");
+            let mut current_date = "";
+            for (updated_at, path) in logs {
+                let date = updated_at.get(..10).unwrap_or("");
+                if date != current_date {
+                    body.push_str(&format!("\n## {date}\n\n"));
+                    current_date = date;
+                }
+                body.push_str(&format!("- {path}\n"));
+            }
+            tree.write_new(staging, LOG_FILE, body.as_bytes())?;
+        }
+        Ok(written)
+    })
+}
+
+fn is_markdown(name: &str) -> bool {
+    name.ends_with(".md") || name.ends_with(".markdown")
+}
+
+fn index_path(dir: &str) -> String {
+    if dir.is_empty() {
+        INDEX_FILE.to_owned()
+    } else {
+        format!("{dir}/{INDEX_FILE}")
     }
-    Ok(written)
+}
+
+fn concept_index(path: &str) -> Option<String> {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    (is_markdown(name) && name != INDEX_FILE && name != LOG_FILE).then(|| index_path(dir))
 }
 
 /// `bsx index [--prefix <dir>]`: regenerate `<dir>/index.md` inside the store
@@ -228,12 +224,8 @@ pub fn rebuild_scope_index(
             description,
         });
     }
-    let body = render_index(&dir, &entries);
-    let path = if dir.is_empty() {
-        INDEX_FILE.to_owned()
-    } else {
-        format!("{dir}/{INDEX_FILE}")
-    };
+    let body = render_index(&dir, &entries, None);
+    let path = index_path(&dir);
     let precondition = match endpoint_current_revision(endpoint, &path)? {
         None => crate::Precondition::Create,
         Some(rev) => match if_revision {
@@ -285,7 +277,7 @@ pub fn okf_conformance(
         }
         let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
         let reserved = name == INDEX_FILE || name == LOG_FILE;
-        if !(name.ends_with(".md") || name.ends_with(".markdown")) {
+        if !is_markdown(name) {
             continue;
         }
         report.checked += 1;

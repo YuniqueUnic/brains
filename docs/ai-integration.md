@@ -141,6 +141,8 @@ The Web inline rename, move dialog and drag-and-drop use the same planner as the
 
 ## Tracked working copy (recommended for editors and agent work dirs)
 
+Checkout and all export formats require a fresh destination. They prepare their files in a sibling directory and publish them in a single rename. If another process creates the destination first, its directory and contents stay intact. A filesystem that cannot perform an atomic no-replace rename returns an error. Choose a destination on a filesystem that supports this operation and run the command again.
+
 `bsx checkout <dir> [--prefix p]` writes the current files plus a
 `.brain/working-copy.json` manifest recording each path's base revision and
 content hash (no credentials). Then:

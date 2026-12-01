@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::endpoint::FileEndpoint;
 use crate::{ClientError, ClientResult};
 
+mod publish;
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ManifestEntry {
     pub path: String,
@@ -78,10 +80,13 @@ pub(crate) fn publish_directory<T>(
     std::fs::create_dir(&staging).map_err(io_err)?;
     let result = (|| {
         let report = write(&staging)?;
-        if output.symlink_metadata().is_ok() {
-            return Err(crate::endpoint::invalid("output appeared while publishing"));
-        }
-        std::fs::rename(&staging, output).map_err(io_err)?;
+        publish::publish_dir_no_replace(&staging, output).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                crate::endpoint::invalid(&format!("output already exists: {}", output.display()))
+            } else {
+                ClientError::transport(format!("could not publish {}: {error}", output.display()))
+            }
+        })?;
         Ok(report)
     })();
     if result.is_err() {

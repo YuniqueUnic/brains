@@ -58,6 +58,14 @@ class WindowsWorkflows(unittest.TestCase):
         rows = [json.loads(line) for line in cli("local", "ls", "--json").splitlines()]
         self.assertEqual([row["path"] for row in rows], ["Folder/Note.md"])
 
+        cli("local", "checkout", self.root / "published.")
+        self.assertIn("published", {item.name for item in self.root.iterdir()})
+        self.assertEqual((self.root / "published/Folder/Note.md").read_bytes(), b"original")
+        long_output = self.root.joinpath(*(["section-" + "x" * 54] * 5), "导出")
+        cli("local", "export", long_output)
+        verbatim_output = Path("\\\\?\\" + str(long_output))
+        self.assertEqual((verbatim_output / "Folder/Note.md").read_bytes(), b"original")
+
     def test_server_restart_preserves_auth_content_and_history(self):
         cli = self.cli
         cli("local", "put", "资料/note.md", "--create", data="缓存 first\n".encode())
