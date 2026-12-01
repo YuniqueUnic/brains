@@ -137,19 +137,16 @@ bounded scan windows and never reports `complete` falsely.
 
 ## API contract
 
-The wire contract is defined once in [`api/brains.idl`](../api/brains.idl)
-(xidl syntax) and committed artifacts are generated from it
-(`scripts/gen-api.sh`, requires `xidlc`):
+The wire contract lives in [api/brains.idl](../api/brains.idl). `scripts/install-xidlc.sh` installs the compiler version pinned by `xidl-rust-axum` in the workspace Cargo manifest. Set `XIDLC` to that binary and run `scripts/gen-api.sh` to regenerate the following artifacts.
 
-- `sdk/openapi/brains-openapi.json` — OpenAPI 3.1 document.
-- `sdk/rust` — bearer-token Rust client crate (`brains-sdk`).
-- `sdk/typescript` — TypeScript client (runtime packages are published to the
-  xidl project's GitHub Packages registry).
+- `crates/api-http/src/contract` holds the axum server route table, request extraction and response serialization used by the native server and Worker.
+- `sdk/openapi/brains-openapi.json` describes the API in OpenAPI 3.1.
+- `sdk/rust` provides the Rust client crate (`brains-sdk`).
+- `sdk/typescript` provides the TypeScript client and types. The HTTP SDK acceptance fixture pins the client and codec from the public npm registry.
 
-The server implementation is handwritten axum shared by both runtimes. Three
-wire semantics are beyond the current IDL and are documented per method in
-the `.idl` file: conditional `GET` (304 + ETag), response headers on error
-responses, and per-response dynamic Content-Type on `GET /file`.
+The IDL declares conditional GET responses, error headers and the JSON or raw-byte representations of files and revisions. Both runtimes attach their application handlers and authentication middleware to the generated routes.
+
+The TypeScript clients decode errors during ordinary endpoint calls. With xidl 0.115.0, a direct call to a generated `throw…Error` method takes the HTTP status, decoded body and optional `Headers`. For example, use `files.throwGetFileError(response.status, body, response.headers)` in place of `files.throwGetFileError(response)`. Pass `undefined` for a bodyless response and supply the headers to retain its ETag.
 
 ## Runtime profiles
 
