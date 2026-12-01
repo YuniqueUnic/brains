@@ -194,7 +194,7 @@ The settings flag `enforced` controls admission independently from measurement. 
 
 For an optional MCP Worker and owner-only portal, follow [the MCP guide](cloudflare-mcp.md). Actions can deploy the MCP Worker after the core when `deploy_mcp` is selected and its dedicated secrets/hostname are configured.
 
-R2 purge uses an ETag-conditional zero-byte HEAD vacancy marker so a concurrent restore cannot be erased by an unconditional delete. Listings and reads hide these markers; create-only writes can reuse the path. Current filesystem adapters also understand them in raw R2 backups. Restore raw backups with this version or newer; HTTP archives keep their normal logical file representation.
+R2 purge uses an ETag-conditional zero-byte HEAD vacancy marker so a concurrent restore cannot be erased by an unconditional delete. Listings and reads hide these markers; create-only writes can reuse the path. Restore a raw R2 backup to R2. To move between R2 and native format v2, export and restore a complete history archive.
 
 ## Active credentials and backups
 

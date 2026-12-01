@@ -62,5 +62,5 @@ sha2.workspace = true
 brains-sdk = { path = "../../sdk/rust" }
 reqwest = { workspace = true, features = ["json"] }
 serde_json.workspace = true
-tempfile = "3.27.0"
+tempfile.workspace = true
 xidl-rust-axum = { workspace = true, features = ["client"] }

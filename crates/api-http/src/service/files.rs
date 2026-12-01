@@ -739,7 +739,19 @@ impl<H: Head, R: Rev, B: Blob, I: Idx> contract::Files for FilesService<H, R, B,
         let page = self
             .state
             .vault
-            .reindex_page(ctx.auth.principal(), body.cursor.as_deref(), limit)
+            .reindex_page_with_intent(
+                ctx.auth.principal(),
+                body.cursor.as_deref(),
+                limit,
+                if ctx
+                    .headers
+                    .contains_key(brains_api_types::REINDEX_REPAIR_HEADER)
+                {
+                    brains_domain::semantic_status::ReindexIntent::Repair
+                } else {
+                    brains_domain::semantic_status::ReindexIntent::Requested
+                },
+            )
             .await
             .map_err(|e| reindex_error(e, rid))?;
         Ok(contract::ReindexPage {

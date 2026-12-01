@@ -22,5 +22,5 @@ tracing.workspace = true
 [dev-dependencies]
 brains-adapter-fs.workspace = true
 brains-adapter-turso = { workspace = true, features = ["fts"] }
-tempfile = "3.27.0"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

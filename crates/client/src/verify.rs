@@ -117,7 +117,11 @@ pub fn rebuild_index(client: &dyn Library) -> ClientResult<()> {
     let page_size = client.reindex_page_size(5)?;
     let mut cursor = None;
     loop {
-        let page = client.reindex(cursor.as_deref(), page_size)?;
+        let page = client.reindex(
+            cursor.as_deref(),
+            page_size,
+            brains_domain::semantic_status::ReindexIntent::Repair,
+        )?;
         if !page.failed.is_empty() {
             return Err(invalid(&format!(
                 "index rebuild failed for {} paths",

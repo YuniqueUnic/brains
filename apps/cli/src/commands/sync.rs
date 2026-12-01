@@ -329,7 +329,13 @@ pub(crate) fn verify_before_use(config: &Config, source: &str, target: &str) -> 
         return Err(invalid("contents differ; active profile was not changed"));
     }
     let target = pair.endpoints[1 - pair.local_index].client.as_ref();
-    if super::system::reindex(target, true, 5)? != 0 {
+    if super::system::reindex(
+        target,
+        true,
+        5,
+        brains_domain::semantic_status::ReindexIntent::Repair,
+    )? != 0
+    {
         return Err(invalid(
             "target reindex failed; active profile was not changed",
         ));

@@ -155,7 +155,11 @@ impl<T: Library + ?Sized> FileEndpoint for T {
         self.reindex_page_size(5)
     }
     fn repair_page(&self, cursor: Option<&str>, size: usize) -> ClientResult<ReindexPage> {
-        self.reindex(cursor, size)
+        self.reindex(
+            cursor,
+            size,
+            brains_domain::semantic_status::ReindexIntent::Repair,
+        )
     }
 
     fn revision_meta(&self, path: &str, revision: &str) -> ClientResult<RevisionDto> {

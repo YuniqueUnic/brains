@@ -4,12 +4,13 @@
 //! hashes; plaintext exists solely at bootstrap and on the client.
 
 mod registry;
+#[cfg(not(target_arch = "wasm32"))]
 mod store;
+#[cfg(not(target_arch = "wasm32"))]
+pub use store::SecurityStore;
 
 use futures::future::BoxFuture;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::RwLock;
 
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -100,12 +101,6 @@ pub struct RegistryFile {
     pub tokens: Vec<TokenRecord>,
     #[serde(default)]
     pub revoked_sessions: BTreeMap<String, u64>,
-}
-
-pub struct SecurityStore {
-    path: PathBuf,
-    registry: RwLock<RegistryFile>,
-    signing_key: [u8; 32],
 }
 
 /// Signed session payload. `pub` so the Worker runtime can reuse the exact
@@ -202,42 +197,6 @@ pub trait Security: Send + Sync {
         auth: &'a AuthSource,
         all: bool,
     ) -> BoxFuture<'a, DomainResult<()>>;
-}
-
-impl Security for SecurityStore {
-    fn authenticate(&self, token: &str) -> DomainResult<Principal> {
-        SecurityStore::authenticate(self, token)
-    }
-    fn authenticate_session(&self, cookie_value: &str) -> DomainResult<Principal> {
-        SecurityStore::authenticate_session(self, cookie_value)
-    }
-    fn issue_session(&self, auth: &AuthSource) -> DomainResult<(String, String, String)> {
-        SecurityStore::issue_session(self, auth)
-    }
-    fn csrf_for(&self, cookie_value: &str) -> String {
-        SecurityStore::csrf_for(self, cookie_value)
-    }
-    fn rotate_token<'a>(
-        &'a self,
-        auth: &'a AuthSource,
-        current: &'a str,
-        replacement: &'a str,
-    ) -> BoxFuture<'a, DomainResult<()>> {
-        Box::pin(async move {
-            self.mutate(|registry| {
-                registry.rotate_token(&self.signing_key, auth, current, replacement)
-            })
-        })
-    }
-    fn revoke_sessions<'a>(
-        &'a self,
-        auth: &'a AuthSource,
-        all: bool,
-    ) -> BoxFuture<'a, DomainResult<()>> {
-        Box::pin(async move {
-            self.mutate(|registry| registry.revoke_sessions(&self.signing_key, auth, all))
-        })
-    }
 }
 
 /// How the request authenticated — cookie-driven mutations need CSRF and
@@ -390,40 +349,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn unauthenticated() -> DomainError {
     DomainError::Unauthenticated
-}
-
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> DomainResult<()> {
-    use std::io::Write;
-    let parent = path
-        .parent()
-        .ok_or_else(|| DomainError::Internal("private file has no parent directory".into()))?;
-    let temporary = parent.join(format!(
-        ".auth-{}",
-        brains_domain::HexId::generate().as_str()
-    ));
-    let result = (|| -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        {
-            let mut file = options.open(&temporary)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-        }
-        std::fs::rename(&temporary, path)?;
-        #[cfg(unix)]
-        std::fs::File::open(parent)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        // Preserve the original error; removal only cleans an unpublished file.
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result.map_err(|error| DomainError::Internal(format!("{}: {error}", path.display())))
 }
 
 fn now_unix() -> u64 {

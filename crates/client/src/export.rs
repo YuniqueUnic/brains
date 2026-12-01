@@ -10,6 +10,7 @@ use crate::endpoint::FileEndpoint;
 use crate::{ClientError, ClientResult};
 
 mod publish;
+pub(crate) use publish::publish_dir_no_replace;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ManifestEntry {
@@ -80,7 +81,7 @@ pub(crate) fn publish_directory<T>(
     std::fs::create_dir(&staging).map_err(io_err)?;
     let result = (|| {
         let report = write(&staging)?;
-        publish::publish_dir_no_replace(&staging, output).map_err(|error| {
+        publish_dir_no_replace(&staging, output).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 crate::endpoint::invalid(&format!("output already exists: {}", output.display()))
             } else {

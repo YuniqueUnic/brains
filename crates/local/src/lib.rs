@@ -1,6 +1,7 @@
 //! Native storage assembly shared by the standalone CLI and HTTP server.
 //! The configured embedding adapter owns its worker; the default vault needs no network runtime.
 mod semantic;
+pub use semantic::pause_migrated_semantic;
 
 use brains_adapter_fs::{FsBlobStore, FsHeadStore, FsRevisionStore, FsStore};
 use brains_adapter_turso::{INDEX_FILE, OTHER_INDEX_FILE, TursoIndex};

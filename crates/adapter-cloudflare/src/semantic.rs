@@ -364,7 +364,11 @@ impl SemanticRetriever for CloudSemantic {
             Ok(SemanticCandidates { items, complete })
         }))
     }
-    fn retry_failed(&self, limit: usize) -> BoxFuture<'_, DomainResult<usize>> {
+    fn retry_failed(
+        &self,
+        limit: usize,
+        _intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> BoxFuture<'_, DomainResult<usize>> {
         Box::pin(SendFuture::new(async move {
             let rows: Vec<serde_json::Value> = self.db.execute_returning(
                 "resume paused semantic work",

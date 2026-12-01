@@ -62,3 +62,10 @@ pub struct ProjectionStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<GenerationStatus>,
 }
+
+/// Automatic projection repairs must not activate a migrated provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReindexIntent {
+    Requested,
+    Repair,
+}

@@ -173,6 +173,17 @@ fn source_paths(root: &Path) -> ClientResult<Vec<String>> {
 
 /// Refuse symlink components before reading data supplied by an archive/tree.
 pub(crate) fn read_regular(root: &Path, path: &Path) -> ClientResult<Vec<u8>> {
+    use std::io::Read;
+    let mut file =
+        open_regular(root, path)?.ok_or_else(|| io_error(std::io::ErrorKind::NotFound.into()))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    Ok(bytes)
+}
+
+/// Used by the migration reader to distinguish a missing historical object
+/// from an invalid path or an I/O failure.
+pub(crate) fn open_regular(root: &Path, path: &Path) -> ClientResult<Option<std::fs::File>> {
     let root_meta = std::fs::symlink_metadata(root).map_err(io_error)?;
     if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
         return Err(invalid("source must be a real directory"));
@@ -186,18 +197,19 @@ pub(crate) fn read_regular(root: &Path, path: &Path) -> ClientResult<Vec<u8>> {
             return Err(invalid("non-relative archive path"));
         }
         current.push(component);
-        if std::fs::symlink_metadata(&current)
-            .map_err(io_error)?
-            .file_type()
-            .is_symlink()
-        {
+        let meta = match std::fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(error)),
+        };
+        if meta.file_type().is_symlink() {
             return Err(invalid(&format!("refusing symlink: {}", current.display())));
         }
     }
     if !std::fs::metadata(path).map_err(io_error)?.is_file() {
         return Err(invalid("expected a regular file"));
     }
-    std::fs::read(path).map_err(io_error)
+    std::fs::File::open(path).map(Some).map_err(io_error)
 }
 
 pub fn is_executable(path: &Path) -> ClientResult<bool> {

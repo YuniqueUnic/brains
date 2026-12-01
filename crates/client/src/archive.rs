@@ -4,9 +4,14 @@
 //! transaction. Interrupted restores can resume only from an exact prefix.
 
 mod endpoint;
+mod legacy_inventory;
+mod legacy_v1;
+mod migrate;
+mod migrate_provenance;
 mod restore;
 
 pub use endpoint::{ArchiveEndpoint, ArchiveTarget};
+pub use migrate::{MigrationReport, migrate_native_store};
 pub use restore::import_archive;
 
 use crate::{ClientError, ClientResult, endpoint::invalid, import::read_regular};
@@ -31,68 +36,114 @@ struct ArchivedFile {
     revisions: Vec<Revision>,
 }
 
+/// The export side of an archive requires no mutation capability.
+trait ArchiveSource {
+    fn entries(&self) -> ClientResult<Vec<brains_api_types::Entry>>;
+    fn revision(&self, path: &str, id: &str) -> ClientResult<Revision>;
+    fn bytes(
+        &self,
+        revision: &Revision,
+        content: &brains_domain::ContentRef,
+    ) -> ClientResult<Vec<u8>>;
+}
+
+impl<T: ArchiveEndpoint + ?Sized> ArchiveSource for T {
+    fn entries(&self) -> ClientResult<Vec<brains_api_types::Entry>> {
+        self.current_files()
+    }
+    fn revision(&self, path: &str, id: &str) -> ClientResult<Revision> {
+        self.archive_revision(path, id)
+    }
+    fn bytes(&self, revision: &Revision, _: &brains_domain::ContentRef) -> ClientResult<Vec<u8>> {
+        self.revision_bytes(&revision.path, revision.revision.as_str())
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    paths: usize,
+    revisions: usize,
+    blobs: usize,
+    tombstones: usize,
+}
+
 pub fn export_archive(
     endpoint: &dyn ArchiveEndpoint,
     output: &Path,
     vault: &str,
 ) -> ClientResult<String> {
     crate::export::publish_directory(output, |staging| {
-        let before = endpoint.current_files()?;
-        let mut archive = Archive {
-            format: "brains-archive".into(),
-            format_version: 1,
-            vault: vault.into(),
-            files: Vec::new(),
-        };
-        let mut saved = BTreeSet::new();
-        std::fs::create_dir(staging.join("blobs")).map_err(io_error)?;
-        for entry in &before {
-            let mut revisions = Vec::new();
-            let mut next = Some(entry.revision.clone());
-            let mut seen = BTreeSet::new();
-            while let Some(id) = next {
-                if !seen.insert(id.clone()) {
-                    return Err(invalid("revision parent cycle"));
-                }
-                let revision = endpoint.archive_revision(&entry.path, &id)?;
-                validate_revision(&revision)?;
-                if revision.path != entry.path || revision.revision.as_str() != id {
-                    return Err(invalid("archive revision identity mismatch"));
-                }
-                if let Some(content) = &revision.content
-                    && saved.insert(content.key.clone())
-                {
-                    let bytes = endpoint.revision_bytes(&entry.path, &id)?;
-                    verify_bytes(content, &bytes)?;
-                    std::fs::write(blob_path(staging, &content.key), bytes).map_err(io_error)?;
-                }
-                next = revision.parent.as_ref().map(ToString::to_string);
-                revisions.push(revision);
-            }
-            revisions.reverse();
-            let head = revisions
-                .last()
-                .ok_or_else(|| invalid("empty revision chain"))?
-                .head()
-                .map_err(domain_error)?;
-            if !matches_entry(&head, entry) {
-                return Err(invalid("HEAD differs from its revision"));
-            }
-            archive.files.push(ArchivedFile { head, revisions });
-        }
-        validate_archive(&archive, staging)?;
-        if endpoint.current_files()? != before {
-            return Err(invalid(
-                "source changed during archive export; retry after pausing writes",
-            ));
-        }
-        std::fs::write(
-            staging.join("manifest.json"),
-            serde_json::to_vec_pretty(&archive).map_err(|e| invalid(&e.to_string()))?,
-        )
-        .map_err(io_error)?;
-        Ok(serde_json::json!({"output": output, "paths": archive.files.len(), "revisions": archive.files.iter().map(|f| f.revisions.len()).sum::<usize>(), "blobs": saved.len(), "history_verified": true}).to_string())
+        let (_, counts) = write_archive(endpoint, staging, vault)?;
+        Ok(serde_json::json!({"output": output, "paths": counts.paths, "revisions": counts.revisions, "blobs": counts.blobs, "history_verified": true}).to_string())
     })
+}
+
+fn write_archive(
+    source: &(impl ArchiveSource + ?Sized),
+    staging: &Path,
+    vault: &str,
+) -> ClientResult<(Archive, Counts)> {
+    let before = source.entries()?;
+    let mut archive = Archive {
+        format: "brains-archive".into(),
+        format_version: 1,
+        vault: vault.into(),
+        files: Vec::new(),
+    };
+    let mut saved = BTreeSet::new();
+    std::fs::create_dir(staging.join("blobs")).map_err(io_error)?;
+    for entry in &before {
+        let mut revisions = Vec::new();
+        let mut next = Some(entry.revision.clone());
+        let mut seen = BTreeSet::new();
+        while let Some(id) = next {
+            if !seen.insert(id.clone()) {
+                return Err(invalid("revision parent cycle"));
+            }
+            let revision = source.revision(&entry.path, &id)?;
+            validate_revision(&revision)?;
+            if revision.path != entry.path || revision.revision.as_str() != id {
+                return Err(invalid("archive revision identity mismatch"));
+            }
+            if let Some(content) = &revision.content
+                && saved.insert(content.key.clone())
+            {
+                let bytes = source.bytes(&revision, content)?;
+                verify_bytes(content, &bytes)?;
+                std::fs::write(blob_path(staging, &content.key), bytes).map_err(io_error)?;
+            }
+            next = revision.parent.as_ref().map(ToString::to_string);
+            revisions.push(revision);
+        }
+        revisions.reverse();
+        let head = revisions
+            .last()
+            .ok_or_else(|| invalid("empty revision chain"))?
+            .head()
+            .map_err(domain_error)?;
+        if !matches_entry(&head, entry) {
+            return Err(invalid("HEAD differs from its revision"));
+        }
+        archive.files.push(ArchivedFile { head, revisions });
+    }
+    validate_archive(&archive, staging)?;
+    if source.entries()? != before {
+        return Err(invalid(
+            "source changed during archive export; retry after pausing writes",
+        ));
+    }
+    std::fs::write(
+        staging.join("manifest.json"),
+        serde_json::to_vec_pretty(&archive).map_err(|e| invalid(&e.to_string()))?,
+    )
+    .map_err(io_error)?;
+    let counts = Counts {
+        paths: archive.files.len(),
+        revisions: archive.files.iter().map(|f| f.revisions.len()).sum(),
+        blobs: saved.len(),
+        tombstones: archive.files.iter().filter(|f| !f.head.is_live()).count(),
+    };
+    Ok((archive, counts))
 }
 
 fn load_archive(root: &Path) -> ClientResult<Archive> {

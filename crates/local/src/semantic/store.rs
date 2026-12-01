@@ -14,21 +14,29 @@ use turso::{Connection, IntoParams, Row, params};
 
 #[derive(Clone, Debug)]
 pub enum State {
+    AwaitingReindex,
     Building(Option<BuildWait>),
     Validating,
     Active,
     Rejected(String),
 }
 impl State {
+    pub const AWAITING: &'static str = "awaiting_reindex";
+    pub const REINDEX_MESSAGE: &'static str =
+        "semantic indexing awaits an explicit reindex after native migration";
+
     pub fn phase(&self) -> GenerationPhase {
         match self {
-            Self::Building(_) => GenerationPhase::Building,
+            Self::Building(_) | Self::AwaitingReindex => GenerationPhase::Building,
             Self::Validating => GenerationPhase::Validating,
             Self::Active => GenerationPhase::Active,
             Self::Rejected(_) => GenerationPhase::Rejected,
         }
     }
     fn decode(phase: String, detail: Option<String>) -> DomainResult<Self> {
+        if phase == Self::AWAITING {
+            return Ok(Self::AwaitingReindex);
+        }
         let phase = serde_json::from_value(serde_json::Value::String(phase))
             .map_err(|_| super::provider::unavailable("invalid stored generation phase"))?;
         Ok(match phase {
@@ -154,9 +162,26 @@ impl Store {
         })
     }
 
+    /// Install the one initial generation state without interpreting copied credentials or model settings.
+    pub fn await_reindex(&self) -> DomainResult<()> {
+        run(
+            &self.conn,
+            "INSERT INTO generations(identity,state) VALUES ('',?1)",
+            params![State::AWAITING],
+        )?;
+        Ok(())
+    }
+
     pub fn target(&self, space: &Space) -> DomainResult<i64> {
         let key = serde_json::to_string(space).map_err(|e| DomainError::Internal(e.to_string()))?;
         transaction(&self.conn, |c| {
+            // The operator may change models before activation. Keep the same paused
+            // generation and bind it to the configured model only when the vault opens.
+            run(
+                c,
+                "UPDATE generations SET identity=?1 WHERE state=?2 AND identity<>?1",
+                params![key.as_str(), State::AWAITING],
+            )?;
             run(
                 c,
                 "INSERT INTO generations(identity,state) VALUES (?1,?2) ON CONFLICT(identity) DO NOTHING",
@@ -244,7 +269,15 @@ impl Store {
         run(
             &self.conn,
             "UPDATE generations SET state=?2,detail=?3 WHERE id=?1",
-            params![id, state.phase().as_str(), detail],
+            params![
+                id,
+                if matches!(state, State::AwaitingReindex) {
+                    State::AWAITING
+                } else {
+                    state.phase().as_str()
+                },
+                detail
+            ],
         )?;
         Ok(())
     }
@@ -491,6 +524,11 @@ impl Store {
             skipped: 0,
             waiting: match &g.state {
                 State::Building(w) => w.clone(),
+                State::AwaitingReindex => Some(BuildWait {
+                    reason: brains_domain::semantic_status::WaitReason::Unavailable,
+                    message: State::REINDEX_MESSAGE.into(),
+                    retry_at_unix_seconds: None,
+                }),
                 _ => None,
             },
             rejection: match &g.state {

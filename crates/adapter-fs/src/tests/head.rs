@@ -135,7 +135,6 @@ async fn cross_task_cas_admits_exactly_one_writer() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_case_aliases_cannot_replace_each_other() {
     for paths in [["notes/A.md", "notes/a.md"], ["Folder/a.md", "folder/b.md"]] {
@@ -153,17 +152,12 @@ async fn concurrent_case_aliases_cannot_replace_each_other() {
                 heads.cas(&key, &ExpectedHead::Absent, &head).await
             }));
         }
-        let mut committed = 0;
         for writer in writers {
-            match writer.await.unwrap() {
-                Ok(CasOutcome::Committed) => committed += 1,
-                Err(brains_domain::DomainError::InvalidArgument(_)) => {}
-                outcome => panic!("unexpected alias outcome: {outcome:?}"),
-            }
+            assert_eq!(writer.await.unwrap().unwrap(), CasOutcome::Committed);
         }
-        assert_eq!(committed, 1);
         let rows = heads.list(None, None, 10).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert!(paths.contains(&rows[0].head.path.as_str()));
+        let actual: std::collections::BTreeSet<_> =
+            rows.iter().map(|r| r.head.path.as_str()).collect();
+        assert_eq!(actual, paths.into_iter().collect());
     }
 }

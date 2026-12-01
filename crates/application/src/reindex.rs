@@ -36,6 +36,22 @@ where
         cursor: Option<&str>,
         limit: usize,
     ) -> DomainResult<ReindexPageResult> {
+        self.reindex_page_with_intent(
+            principal,
+            cursor,
+            limit,
+            brains_domain::semantic_status::ReindexIntent::Requested,
+        )
+        .await
+    }
+
+    pub async fn reindex_page_with_intent(
+        &self,
+        principal: &Principal,
+        cursor: Option<&str>,
+        limit: usize,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> DomainResult<ReindexPageResult> {
         // Rebuild touches every path; only a whole-vault admin may drive it.
         if !principal.allows(AccessLevel::Admin, "") {
             return Err(DomainError::Forbidden(
@@ -76,7 +92,7 @@ where
         if after.is_none()
             && let Some(semantic) = &self.semantic
         {
-            semantic.retry_failed(limit).await?;
+            semantic.retry_failed(limit, intent).await?;
         }
         let mut failed = Vec::new();
         let mut last_path: Option<String> = None;

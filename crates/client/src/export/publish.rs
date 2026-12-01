@@ -3,7 +3,7 @@
 use std::{io, path::Path};
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-pub(super) fn publish_dir_no_replace(staging: &Path, dest: &Path) -> io::Result<()> {
+pub(crate) fn publish_dir_no_replace(staging: &Path, dest: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use rustix::io::Errno;
 
@@ -22,7 +22,7 @@ pub(super) fn publish_dir_no_replace(staging: &Path, dest: &Path) -> io::Result<
 }
 
 #[cfg(windows)]
-pub(super) fn publish_dir_no_replace(staging: &Path, dest: &Path) -> io::Result<()> {
+pub(crate) fn publish_dir_no_replace(staging: &Path, dest: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
     use windows_sys::Win32::Foundation::MAX_PATH;
@@ -70,7 +70,7 @@ pub(super) fn publish_dir_no_replace(staging: &Path, dest: &Path) -> io::Result<
     target_vendor = "apple",
     windows
 )))]
-pub(super) fn publish_dir_no_replace(_staging: &Path, _dest: &Path) -> io::Result<()> {
+pub(crate) fn publish_dir_no_replace(_staging: &Path, _dest: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "atomic no-replace directory rename is unsupported on this platform",
