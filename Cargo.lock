@@ -947,6 +947,7 @@ dependencies = [
  "httpdate",
  "rand 0.10.4",
  "reqwest",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "sha2",
@@ -954,6 +955,7 @@ dependencies = [
  "time",
  "unicase",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

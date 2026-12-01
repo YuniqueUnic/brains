@@ -1,7 +1,89 @@
 """Refactor a tracked checkout while preserving links, provenance, and concurrent edits."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import subprocess
+import threading
+
+
+def exercise_directory_publication(cli, profile, root, server, token):
+    from sync_retry_workflow import fault_endpoint
+
+    marker = "publish/note.md"
+    content = b"ready to publish"
+
+    def run(profile, command, dest, *flags):
+        args = ["checkout", dest, "--prefix", "publish"] if command == "checkout" else [
+            "export", dest, "--format", command]
+        return subprocess.run([str(cli.binary), "--profile", profile, *map(str, args), *flags],
+                              env=cli.env, capture_output=True, timeout=60)
+
+    empty = root / "empty-okf"
+    result = run(profile, "okf", empty, "--with-log")
+    assert result.returncode == 0 and b"2 files written" in result.stdout, (result.stdout, result.stderr)
+    assert {path.name for path in empty.iterdir()} == {"index.md", "log.md"}
+    cli(profile, "put", marker, "--create", data=content)
+
+    def claim_empty_directory(path):
+        if path == marker and not owner:
+            dest.mkdir()
+            owner.append(dest.stat())
+
+    # Another process claims an empty directory after staging starts. Its identity must survive.
+    with fault_endpoint(server, on_download=claim_empty_directory) as (url, _):
+        cli.remote("late-owner", url, token)
+        for command in ("checkout", "working-tree", "archive", "okf"):
+            dest = root / ("claimed-" + command)
+            owner = []
+            result = run("late-owner", command, dest)
+            assert result.returncode and dest.name.encode() in result.stderr, result.stderr
+            assert len(owner) == 1 and os.path.samestat(owner[0], dest.stat())
+            assert list(dest.iterdir()) == [] and not list(root.glob(".brains-export-*"))
+
+    # Both commands have begun downloading into separate staging directories for the same destination.
+    barrier = threading.Barrier(2, timeout=30)
+
+    def both_downloading(path):
+        if path == marker:
+            barrier.wait()
+
+    dest = root / "simultaneous-publish"
+    with fault_endpoint(server, on_download=both_downloading) as (url, _), ThreadPoolExecutor(2) as pool:
+        cli.remote("both-publishers", url, token)
+        jobs = [pool.submit(run, "both-publishers", command, dest) for command in ("checkout", "working-tree")]
+        checkout, export = [job.result() for job in jobs]
+    assert (checkout.returncode == 0) != (export.returncode == 0), (checkout.stderr, export.stderr)
+    loser = export if checkout.returncode == 0 else checkout
+    assert dest.name.encode() in loser.stderr, loser.stderr
+    assert (dest / marker).read_bytes() == content
+    assert (dest / ".brain/working-copy.json").exists() == (checkout.returncode == 0)
+    assert (dest / ".brain/export-manifest.json").exists() == (export.returncode == 0)
+    assert not list(root.glob(".brains-export-*"))
+
+    generated = root / "generated-okf"
+    assert run(profile, "okf", generated, "--with-log").returncode == 0
+    assert 'okf_version: "0.2"' in (generated / "index.md").read_text()
+    assert "](/publish/note.md)" in (generated / "publish/index.md").read_text()
+    assert marker in (generated / "log.md").read_text()
+    for path in ("index.md", "publish/index.md", "log.md"):
+        cli(profile, "put", path, "--create", data=("Authored " + path).encode())
+    authored = root / "authored-okf"
+    result = run(profile, "okf", authored, "--with-log")
+    assert result.returncode == 0 and b"4 files written" in result.stdout, (result.stdout, result.stderr)
+    for path in ("index.md", "publish/index.md", "log.md"):
+        assert (authored / path).read_text() == "Authored " + path
+
+    alias = "generated/Index.md"
+    cli(profile, "put", alias, "--create", data=content)
+    downloads = []
+    with fault_endpoint(server, on_download=downloads.append) as (url, _):
+        cli.remote("okf-preflight", url, token)
+        dest = root / "alias-okf"
+        result = run("okf-preflight", "okf", dest)
+        assert result.returncode and b"generated/Index.md" in result.stderr and b"generated/index.md" in result.stderr
+        assert not downloads and not dest.exists() and not list(root.glob(".brains-export-*"))
+    cli(profile, "rm", alias, "--force", "--if-revision", cli.stat(profile, alias)["revision"])
 
 
 def exercise_checkout_refactor(cli, profile, root):
@@ -246,6 +328,9 @@ def exercise_checkout_collisions(cli, profile, root):
             rejected_export = root / "rejected-working-tree-export"
             refused(rejected_export, one, two, "export", rejected_export, "--format", "working-tree")
             assert not rejected_export.exists()
+            rejected_okf = root / "rejected-okf-export"
+            refused(rejected_okf, one, two, "export", rejected_okf, "--format", "okf")
+            assert not rejected_okf.exists()
         for flags in (["--dry-run"], []):
             refused(tracked, one, two, "pull", tracked, *flags)
 
@@ -306,4 +391,10 @@ def exercise_checkout_collisions(cli, profile, root):
     assert (exported / child).read_bytes() == b"new child"
     export_manifest = json.loads((exported / ".brain" / "export-manifest.json").read_text())
     assert child in {entry["path"] for entry in export_manifest["entries"]}
+    create("Log.md", b"authored note")
+    okf_log = root / "okf-log-alias"
+    refused(okf_log, "Log.md", "log.md", "export", okf_log, "--format", "okf", "--with-log")
+    assert not okf_log.exists()
+    cli(profile, "export", okf_log, "--format", "okf")
+    assert (okf_log / "Log.md").read_bytes() == b"authored note"
     print("Checkout, pull and export: four alias pairs, manifest-only names, untracked files and empty directories checked")

@@ -450,10 +450,11 @@ class LocalWorkflows(unittest.TestCase):
             exercise_late_links_and_concurrent_replay(self.cli, "remote", self.root)
 
     def test_checkout_moves_preserve_links_history_and_concurrent_edits(self):
-        from refactor_checkout_workflow import exercise_checkout_refactor
+        from refactor_checkout_workflow import exercise_checkout_refactor, exercise_directory_publication
         exercise_checkout_refactor(self.cli, "local", self.root)
         with native_server(self.root, self.root / "checkout-server", "tracked") as (url, token):
             self.cli.remote("remote", url, token)
+            exercise_directory_publication(self.cli, "remote", self.root, url, token)
             exercise_checkout_refactor(self.cli, "remote", self.root)
 
     def test_scoped_move_provenance_and_bounded_archive_repair(self):

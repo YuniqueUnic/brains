@@ -184,8 +184,13 @@ impl Materialization {
         entry: &Entry,
     ) -> ClientResult<ContentRefDto> {
         let (bytes, content) = read_verified(endpoint, &entry.path, &entry.revision)?;
-        for (i, _) in entry.path.match_indices('/') {
-            let dir = &entry.path[..i];
+        self.write_new(root, &entry.path, &bytes)?;
+        Ok(content)
+    }
+
+    pub fn write_new(&mut self, root: &Path, path: &str, bytes: &[u8]) -> ClientResult<()> {
+        for (i, _) in path.match_indices('/') {
+            let dir = &path[..i];
             let target = root.join(dir);
             if self.directories.insert(dir.into()) {
                 std::fs::create_dir(&target).map_err(io)?;
@@ -195,18 +200,18 @@ impl Materialization {
                 )));
             }
         }
-        let target = root.join(&entry.path);
+        let target = root.join(path);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&target)
             .map_err(io)?;
-        if let Err(error) = file.write_all(&bytes) {
+        if let Err(error) = file.write_all(bytes) {
             drop(file);
             let _ = std::fs::remove_file(target);
             return Err(io(error));
         }
-        Ok(content)
+        Ok(())
     }
 }
 

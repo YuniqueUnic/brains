@@ -15,7 +15,7 @@ from cli_support import native_server
 
 
 @contextmanager
-def fault_endpoint(server):
+def fault_endpoint(server, *, on_download=None):
     upstream = urlsplit(server)
     fault = {
         "mode": "pass",
@@ -49,6 +49,9 @@ def fault_endpoint(server):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
             path = query.get("path", [""])[0]
+            if (on_download and self.command == "GET" and url.path == "/api/v1/revision"
+                    and query.get("format") != ["meta"]):
+                on_download(path)
             size = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(size)
             listing = (
