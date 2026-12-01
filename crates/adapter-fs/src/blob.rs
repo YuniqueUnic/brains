@@ -16,6 +16,35 @@ impl FsBlobStore {
         Self { store }
     }
 
+    /// Preserve a blob left before its revision was committed. Verify bytes from
+    /// the source stream against a fresh read of the published immutable object.
+    pub fn import_unreferenced(
+        &self,
+        key: &str,
+        input: std::fs::File,
+    ) -> DomainResult<(u64, String)> {
+        use std::{fs::File, io};
+        let target = self.blob_path(key)?;
+        let parent = self.store.blobs_dir();
+        let copy = (|| -> io::Result<_> {
+            let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+            let original = transfer_digest(input, tmp.as_file_mut())?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(&target)?;
+            let saved = transfer_digest(File::open(&target)?, io::sink())?;
+            if saved != original {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "detached blob readback mismatch",
+                ));
+            }
+            Ok(original)
+        })()
+        .map_err(|e| DomainError::StorageUnavailable(format!("preserve blob {key:?}: {e}")))?;
+        crate::fsync_dir(&parent)?;
+        Ok(copy)
+    }
+
     /// Parse `vaults/<vault>/blobs/<revision>/<file_name>` into a path under
     /// this store. Internal keys, never URLs: no percent-decoding, no `..`.
     fn blob_path(&self, key: &str) -> DomainResult<std::path::PathBuf> {
@@ -60,4 +89,23 @@ impl BlobStore for FsBlobStore {
             }
         })
     }
+}
+
+fn transfer_digest(
+    mut input: impl std::io::Read,
+    mut output: impl std::io::Write,
+) -> std::io::Result<(u64, String)> {
+    let mut hash = Sha256::new();
+    let mut size = 0;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buffer[..n])?;
+        hash.update(&buffer[..n]);
+        size += n as u64;
+    }
+    Ok((size, hex::encode(hash.finalize())))
 }

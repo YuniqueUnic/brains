@@ -416,8 +416,7 @@ async fn head_and_revision_timestamps_agree() {
     let head_file = vault
         .heads
         .store()
-        .head_file(&brains_domain::VaultPath::new("t.md").unwrap())
-        .unwrap();
+        .head_file(&brains_domain::VaultPath::new("t.md").unwrap());
     let head: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(head_file).unwrap()).unwrap();
     let rev_file = std::fs::read_dir(dir.path().join("vaults/default/revisions"))

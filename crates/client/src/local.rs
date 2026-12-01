@@ -24,6 +24,14 @@ pub struct LocalClient {
     principal: Principal,
 }
 impl LocalClient {
+    pub(crate) fn import_unreferenced_blob(
+        &self,
+        key: &str,
+        input: std::fs::File,
+    ) -> ClientResult<(u64, String)> {
+        Ok(self.vault.blobs.import_unreferenced(key, input)?)
+    }
+
     pub fn open(data_dir: &Path, vault: &str) -> ClientResult<Self> {
         Ok(Self {
             vault: brains_local::open(data_dir, vault)?,
@@ -294,9 +302,19 @@ impl Library for LocalClient {
             next_cursor: page.next_cursor,
         })
     }
-    fn reindex(&self, cursor: Option<&str>, page_limit: usize) -> ClientResult<ReindexPage> {
+    fn reindex(
+        &self,
+        cursor: Option<&str>,
+        page_limit: usize,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> ClientResult<ReindexPage> {
         limit(page_limit, self.vault.limits.reindex_page_max)?;
-        let page = block_on(self.vault.reindex_page(&self.principal, cursor, page_limit))?;
+        let page = block_on(self.vault.reindex_page_with_intent(
+            &self.principal,
+            cursor,
+            page_limit,
+            intent,
+        ))?;
         Ok(ReindexPage {
             processed: page.processed as i64,
             failed: page

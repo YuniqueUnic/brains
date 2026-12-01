@@ -23,6 +23,11 @@ use std::{
 };
 use worker::Worker;
 
+/// Prepare a fresh semantic catalog for opaque settings copied during native migration.
+pub fn pause_migrated_semantic(vault_dir: &std::path::Path) -> DomainResult<()> {
+    store::Store::open(&vault_dir.join("semantic.turso.db"))?.await_reindex()
+}
+
 struct NativeSemantic {
     ranking: RankingPolicy,
     service: DomainResult<Service>,
@@ -196,9 +201,13 @@ impl SemanticRetriever for NativeSemantic {
             })
         })
     }
-    fn retry_failed(&self, _limit: usize) -> BoxFuture<'_, DomainResult<usize>> {
+    fn retry_failed(
+        &self,
+        _limit: usize,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> BoxFuture<'_, DomainResult<usize>> {
         match &self.service {
-            Ok(s) => s.index.call(|e| e.retry().map(usize::from)),
+            Ok(s) => s.index.call(move |e| e.retry(intent).map(usize::from)),
             // Lexical reindex still runs. The individual semantic submissions report the failure.
             Err(_) => Box::pin(std::future::ready(Ok(0))),
         }

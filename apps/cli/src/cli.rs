@@ -608,9 +608,12 @@ pub(crate) fn run() -> i32 {
         } => commands::files::copy(client, &source, &target, &if_revision),
         Command::Mv(args) => commands::refactor::move_files(client, &connection, args),
         Command::Diff { path, from, to } => commands::files::diff(client, &path, &from, &to),
-        Command::Reindex { all_pages, limit } => {
-            commands::system::reindex(client, all_pages, limit)
-        }
+        Command::Reindex { all_pages, limit } => commands::system::reindex(
+            client,
+            all_pages,
+            limit,
+            brains_domain::semantic_status::ReindexIntent::Requested,
+        ),
         Command::IndexScope {
             prefix,
             if_revision,

@@ -55,7 +55,11 @@ bsx ls
 
 **备份 = 拷贝 `<data-dir>`（或其下 `vaults/<vault>/`）**。备份前停止写入；索引是派生数据，不是正文备份。新位置没有索引时自动从权威 HEAD 完整重建，失败不发布半成品。停止进程后才能维护其数据库和目录锁文件。
 
-升级 v1 数据目录前，停止占用旧库的服务和 CLI，运行 `bsx store migrate --from OLD --to NEW`。核对输出的 vault、路径、修订、正文和回收站数量，再把 profile 的 `data_dir` 或服务的 `--data-dir` 改到新目录。完整流程见 [ADR 0005](adr/0005-filesystem-logical-paths.md)。
+升级 v1 数据目录前，停止占用旧库的服务和 CLI。选一个已存在的父目录，保证 NEW 尚不存在。运行 `bsx store migrate --from OLD --to NEW --json > upgrade-inventory.json`，将清单与旧库的冷备份一同保存。逐库核对当前 HEAD 链、脱离 HEAD 的来源链、孤立修订、正文、空 HEAD 及未知文件。没有修订记录的正文保留原键、大小和源/目标核过的 SHA-256。未知文件保留在旧库。迁移拒绝符号链接，并报出冲突的文件位置。缺少锁文件的冷备份在迁移前后核对整个目录树的路径、大小、修改时间及 HEAD 哈希。
+
+迁移重建普通检索索引，旧语义向量库不复制。已配置模型的 vault 进入等待重建状态。打开库、写入、搜索和后台维护均不会调用嵌入服务。检查模型、用量和预算后，显式执行 `bsx reindex --all-pages` 才会重新生成向量并可能产生费用。全部核对通过后，再把 profile 的 `data_dir` 或服务的 `--data-dir` 指向 NEW。
+
+迁移在 NEW 的父目录使用私有 `.brains-migrate-*` 目录暂存文件，Unix 权限为 0700。正常报错会自动清理。断电或强制终止可能留下旧的暂存目录。确认迁移进程已退出，核实它属于本次运行后，仅删除那个目录，再重新运行迁移。完整流程见 [ADR 0005](adr/0005-filesystem-logical-paths.md)。
 
 ## CLI
 

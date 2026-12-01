@@ -160,6 +160,7 @@ impl Catalog {
         let serving = active.unwrap_or(target);
         let reason = match &serving.state {
             State::Active => serving.active_health.clone(),
+            State::AwaitingReindex => Some(State::REINDEX_MESSAGE.into()),
             State::Building(Some(w)) => Some(w.message.clone()),
             State::Building(None) => Some("building semantic projection".into()),
             State::Validating => Some("validating retrieval".into()),

@@ -87,7 +87,12 @@ pub trait Library: crate::archive::ArchiveEndpoint {
     ) -> ClientResult<MutationResult>;
     fn search(&self, query: &brains_application::search::SearchQuery) -> ClientResult<SearchPage>;
     fn links(&self, path: &str, backlinks: bool, cursor: Option<&str>) -> ClientResult<LinkPage>;
-    fn reindex(&self, cursor: Option<&str>, limit: usize) -> ClientResult<ReindexPage>;
+    fn reindex(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> ClientResult<ReindexPage>;
     fn patch(
         &self,
         path: &str,

@@ -356,15 +356,21 @@ impl Library for BrainClient {
         self.expect_json(response)
     }
 
-    fn reindex(&self, cursor: Option<&str>, limit: usize) -> ClientResult<ReindexPage> {
+    fn reindex(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> ClientResult<ReindexPage> {
         let body = serde_json::json!({"cursor": cursor, "limit": limit});
-        let response = self.send(
-            self.http
-                .post(self.url("/api/v1/maintenance/reindex", ""))
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.to_string()),
-        )?;
-        self.expect_json(response)
+        let mut request = self
+            .http
+            .post(self.url("/api/v1/maintenance/reindex", ""))
+            .json(&body);
+        if intent == brains_domain::semantic_status::ReindexIntent::Repair {
+            request = request.header(brains_api_types::REINDEX_REPAIR_HEADER, "1");
+        }
+        self.expect_json(self.send(request)?)
     }
 
     fn patch(

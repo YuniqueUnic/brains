@@ -959,6 +959,7 @@ dependencies = [
  "thiserror",
  "time",
  "unicase",
+ "unicode-normalization",
  "url",
  "windows-sys 0.61.2",
 ]

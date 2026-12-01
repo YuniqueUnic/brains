@@ -23,11 +23,11 @@
 
 native FS 使用新 format version：`heads/<sha256(logical-path)>.json`、`blobs/<sha256(content-key)>`、原有 `revisions/<revision>.json` 与 `locks/<sha256(logical-path)>.lock`。保留原始 logical path、content key 和 revision metadata；哈希仅作为适配器内部地址，不替代业务身份。读取验证请求路径与 HEAD.path 相等，CAS 写入前也验证 new_head.path 与请求身份一致；listing 从 HEAD 内容取得路径并核验哈希文件名，再按现有逻辑排序/分页。blob 仍验证 vault 和 key 结构后再映射，权限、CAS、校验和、索引与服务 ports 均保留。
 
-升级前停止旧 CLI、服务和写入进程，保留旧数据目录。使用新版本在本机运行 `bsx store migrate --from <旧数据目录> --to <新空目录>`。命令读取每个 v1 vault，将全部可达历史导出到临时 archive，在新库恢复后逐条核验 HEAD、generation、tombstone、来源、修订和正文校验和，再重建索引。物理文件名与 HEAD.path 有出入时，命令列出两种拼写，按记录内的路径迁移。已经失去引用的数据仍由旧目录保留。
+升级前停止旧 CLI、服务和写入进程，保留旧数据目录。使用新版本在本机运行 `bsx store migrate --from <旧数据目录> --to <尚不存在的目录>`。命令读取每个 v1 vault，将全部可达历史导出到临时 archive，在新库恢复后逐条核验 HEAD、generation、tombstone、来源、修订和正文校验和，再重建索引。物理文件名与 HEAD.path 有出入时，命令列出两种拼写，按记录内的路径迁移。目的目录的父目录必须已存在。源库的修订和正文逐个清点，已失去 HEAD 或复制引用的对象仍按原键迁移并核验。零字节 HEAD 记录为空位，原拼写写入报告，不重建 HEAD。
 
 归档 v1 的每条修订链必须带 HEAD。原生升级还会沿复制来源和恢复引用读取失去 HEAD 的历史，核对修订与正文后只写入不可变对象，保持已清除路径的状态。若旧库已经缺少来源修订或正文，命令列出路径和修订号并退出。核对清单并决定接受这些既有缺失后，可用 `--accept-missing-provenance` 重试。当前 HEAD 主链损坏或正文校验错误始终中止迁移。普通归档格式对无 HEAD 历史的支持由 [#138](https://github.com/YuniqueUnic/brains/issues/138) 跟进。
 
-迁移按原字节复制实例级 `auth.json`、`secret.key` 和各 vault 已有的 `semantic.json`、`semantic-usage.json`。新库生成凭据与迁移写入共用同一套文件创建逻辑。Unix 文件权限为 0600，Windows 文件继承目标目录的访问权限。全部 vault 验证通过后，才发布新数据目录。将本地 profile 的 `data_dir` 或服务的 `--data-dir` 指向该目录，保留旧目录用于回退。回退到旧版本只覆盖切换前的数据，切换后的写入需要另行保存。
+迁移按原字节复制实例级 `auth.json`、`secret.key` 和各 vault 已有的 `semantic.json`、`semantic-usage.json`。新库生成凭据与迁移写入共用同一套文件创建逻辑。Unix 文件权限为 0600，Windows 文件继承目标目录的访问权限。旧语义向量库不复制，新语义目录等待管理员显式执行 `bsx reindex --all-pages` 才能调用嵌入服务并产生费用。全部 vault 验证通过后，才发布新数据目录。将本地 profile 的 `data_dir` 或服务的 `--data-dir` 指向该目录，保留旧目录用于回退。回退到旧版本只覆盖切换前的数据，切换后的写入需要另行保存。
 
 运行时拒绝 v1 和缺少 marker 的非空 vault。只读 `legacy_v1` 模块仅供离线命令使用；v2 迁移经过一个 minor 发布周期后移除，最迟在 1.0 移除。
 

@@ -4,6 +4,7 @@
 //! transaction. Interrupted restores can resume only from an exact prefix.
 
 mod endpoint;
+mod legacy_inventory;
 mod legacy_v1;
 mod migrate;
 mod migrate_provenance;

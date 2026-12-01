@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
 from cli_support import native_server
+from semantic_fixture import Server, embedding_fixture
 
 
 def legacy_vault(base, name, archive, *, purged=()):
@@ -40,8 +42,16 @@ def legacy_vault(base, name, archive, *, purged=()):
 
 
 def exercise_migration(cli, root):
+    with embedding_fixture() as (provider, model):
+        _migrate_vaults(cli, root, provider, model)
+
+
+def _migrate_vaults(cli, root, provider, model):
     for path, payload in (("origin.md", b"first"), ("Team/Case.md", b"allowed"), ("private.md", b"private"), ("trash.md", b"retired")):
         cli("local", "put", path, "--create", data=payload)
+    cli("local", "put", "Team/case.md", "--create", data=b"lost original spelling")
+    orphan_id = cli.stat("local", "Team/case.md")["revision"]
+    cli.put("local", "Team/case.md", b"lost follow-up")
     original = cli.stat("local", "origin.md")["revision"]
     cli.put("local", "origin.md", b"second")
     cli("local", "cp", "origin.md", "intermediate.md", "--if-revision", cli.stat("local", "origin.md")["revision"])
@@ -55,13 +65,21 @@ def exercise_migration(cli, root):
     other_archive = root / "second-archive"
     cli("other", "export", other_archive, "--format", "archive")
     source = root / "v1"
-    default = legacy_vault(source, "default", archive, purged={"origin.md", "intermediate.md"})
+    default = legacy_vault(source, "default", archive, purged={"origin.md", "intermediate.md", "Team/case.md"})
     other = legacy_vault(source, "other", other_archive)
     scoped = secrets.token_hex(20)
     (source / "auth.json").write_text(json.dumps({"tokens": [{"id": "reader", "name": "reader", "scopes": ["read:Team/"], "enabled": True, "token_sha256": hashlib.sha256(scoped.encode()).hexdigest()}]}))
     (source / "secret.key").write_bytes(secrets.token_bytes(32))
-    for name in ("semantic.json", "semantic-usage.json"):
-        (other / name).write_bytes(b"{}")
+    (default / "heads/Vacant.md.json").touch()
+    (default / "operator-notes.txt").write_bytes(b"separate operator file")
+    raw_key = "vaults/default/blobs/" + secrets.token_hex(16) + "/no-revision.bin"
+    raw = source / raw_key
+    raw.parent.mkdir()
+    raw.write_bytes(b"interrupted before immutable revision")
+    (other / "semantic.json").write_text(json.dumps({"endpoints": {"test": {"url": provider}}, "endpoint": "test", "model": "first",
+                       "dimensions": 4, "chunk_chars": 32, "max_requests_per_day": 200}))
+    (other / "semantic-usage.json").write_text(json.dumps({"day": 0, "requests": 0}))
+    (other / "semantic.turso.db").write_bytes(b"unusable old projection")
     (source / ".brains.lock").touch()
     invalid_config = root / "invalid-config"
     invalid_config.write_bytes(b"{")
@@ -85,12 +103,46 @@ def exercise_migration(cli, root):
     # A missing historical object stops the entire publication, including the intact other vault.
     dest = root / "new"
     dest.mkdir()
+    assert b"must not exist" in migrate(dest).stderr and not list(dest.iterdir())
+    dest.rmdir()
+    assert migrate(root / "no-parent/new").returncode and not (root / "no-parent").exists()
+    duplicate = default / "heads/extra.json"
+    real_head = default / "heads/Team/CASE.md.json"
+    duplicate.write_bytes(real_head.read_bytes())
+    reason = migrate(dest).stderr
+    assert b"extra" in reason and b"Team/CASE.md" in reason and not dest.exists()
+    duplicate.unlink()
+    leftover = source / "vaults/unfinished"
+    leftover.mkdir()
+    assert b"unfinished" in migrate(dest).stderr and not dest.exists()
+    leftover.rmdir()
+    (source / ".brains.lock").unlink()
+    command = [str(cli.binary), "store", "migrate", "--from", str(source), "--to", str(dest)]
+    process = subprocess.Popen(command, env=cli.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 20
+        while not list(root.glob(".brains-migrate-*")):
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.001)
+        saved_head, stat = real_head.read_bytes(), real_head.stat()
+        altered = saved_head.replace(b'"path": ', b'"path" :', 1)
+        assert len(altered) == len(saved_head) and altered != saved_head
+        real_head.write_bytes(altered)
+        os.utime(real_head, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        _, stderr = process.communicate(timeout=90)
+        assert process.returncode and b"cold source changed" in stderr and not dest.exists(), stderr
+        real_head.write_bytes(saved_head)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    assert not list(root.glob(".brains-migrate-*"))
     missing = default / "revisions" / (original + ".json")
     backup = missing.read_bytes()
     missing.unlink()
     failed = migrate(dest)
     assert failed.returncode and original.encode() in failed.stderr and b"origin.md" in failed.stderr
-    assert not list(dest.iterdir())
+    assert not dest.exists()
     accepted = migrate(root / "accepted-loss", "--accept-missing-provenance")
     assert accepted.returncode == 0 and original.encode() in accepted.stderr
     missing.write_bytes(backup)
@@ -98,7 +150,7 @@ def exercise_migration(cli, root):
     original_bytes = sample.read_bytes()
     sample.write_bytes(b"X" * len(original_bytes))
     damaged = migrate(dest, "--accept-missing-provenance")
-    assert damaged.returncode and b"checksum" in damaged.stderr and not list(dest.iterdir())
+    assert damaged.returncode and b"checksum" in damaged.stderr and not dest.exists()
     sample.write_bytes(original_bytes)
     assert migrate(source / "nested-output").returncode and not (source / "nested-output").exists()
     source_state = {str(p.relative_to(source)): (p.stat().st_size, p.stat().st_mtime_ns) for p in source.rglob("*") if p.is_file()}
@@ -111,6 +163,18 @@ def exercise_migration(cli, root):
         if os.name != "nt":
             assert (dest / name).stat().st_mode & 0o777 == 0o600
     assert migrate(dest).returncode
+    json_dest = root / "json-output"
+    detailed = migrate(json_dest, "--json")
+    assert detailed.returncode == 0, detailed.stderr
+    inventory = json.loads(detailed.stdout)["inventory"]
+    first = next(v for v in inventory if v["vault"] == "default")
+    assert first["orphan"] == 2 and first["detached"] == 3
+    assert first["reachable"] + first["detached"] + first["orphan"] == len(list((default / "revisions").glob("*.json")))
+    assert first["vacant_heads"] == ["Vacant.md"] and first["unknown_files"] == ["operator-notes.txt"]
+    assert first["unreferenced_blobs"] == [{"key": raw_key, "size": raw.stat().st_size, "sha256": hashlib.sha256(raw.read_bytes()).hexdigest()}]
+    assert (dest / "vaults/default/blobs" / hashlib.sha256(raw_key.encode()).hexdigest()).read_bytes() == raw.read_bytes()
+    assert not (dest / "vaults/default/operator-notes.txt").exists()
+    assert not list(root.glob(".brains-migrate-*")) and not model.calls
     cli("new", "profile", "add", "new", "--data-dir", dest)
     cli("second", "profile", "add", "second", "--data-dir", dest, "--vault", "other")
     assert cli("second", "cat", "second.md") == b"another vault"
@@ -119,9 +183,10 @@ def exercise_migration(cli, root):
     rows = {v["path"]: v for v in map(json.loads, cli("new", "ls", "--deleted", "--json").splitlines())}
     assert "origin.md" not in rows and "intermediate.md" not in rows and rows["trash.md"]["state"] == "trashed"
     assert (dest / "vaults/default/heads" / (hashlib.sha256(b"Team/Case.md").hexdigest() + ".json")).is_file()
+    assert cli("new", "show", "Team/case.md", "--revision", orphan_id) == b"lost original spelling"
     cli("new", "put", "Team/case.md", "--create", data=b"second spelling")
     assert cli("new", "cat", "Team/Case.md") == b"allowed"
-    with native_server(root, dest, "default") as (url, _):
+    with native_server(root, dest, "default") as (url, owner):
         for path, expected in (("Team/Case.md", 200), ("private.md", 403)):
             request = urllib.request.Request(f"{url}/api/v1/file?path={path}", headers={"Authorization": "Bearer " + scoped})
             try:
@@ -131,3 +196,21 @@ def exercise_migration(cli, root):
                 with error:
                     status = error.code
             assert status == expected
+
+
+    # Migration, ordinary writes, repair requests and reconciliation cannot bill the provider.
+    with native_server(root, dest, "other", token=owner, register_token=False) as (url, owner):
+        service = Server(url, owner)
+        cli.remote("sem", url, owner)
+        assert "explicit reindex" in service.cap()["semantic"]["unavailable_reason"]
+        service.put("after-migration.md", "New material")
+        service.status(2)
+        service.search("New material")
+        request = urllib.request.Request(url + "/api/v1/maintenance/reindex", method="POST", data=b'{"limit":5}',
+            headers={"Authorization": "Bearer " + owner, "Content-Type": "application/json", "X-Brains-Projection-Repair": "1"})
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 200
+        assert not model.calls
+    assert not model.calls
+    cli("second", "reindex", "--all-pages")
+    assert model.calls and any(text == "Semantic retrieval readiness" for _, text in model.calls)

@@ -157,6 +157,9 @@ impl Engine {
         let mut failure = None;
         let mut resume = false;
         for g in generations {
+            if matches!(g.state, State::AwaitingReindex) {
+                continue;
+            }
             if let Some(p) = &projection
                 && let Err(e) = self.index(&g, p)
             {
@@ -183,14 +186,22 @@ impl Engine {
         }
         Ok(resume)
     }
-    pub fn retry(&self) -> DomainResult<bool> {
+    pub fn retry(
+        &self,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> DomainResult<bool> {
         let target = self
             .catalog
             .with(|c| Ok(c.generations()?.into_iter().find(|g| g.id == c.target)))?;
         let Some(g) = target else {
             return Ok(false);
         };
-        let reset = matches!(g.state, State::Rejected(_));
+        if matches!(g.state, State::AwaitingReindex)
+            && intent != brains_domain::semantic_status::ReindexIntent::Requested
+        {
+            return Ok(false);
+        }
+        let reset = matches!(g.state, State::Rejected(_) | State::AwaitingReindex);
         if reset {
             self.catalog
                 .with(|c| c.db.state(g.id, State::Building(None)))?;
@@ -221,7 +232,7 @@ impl Engine {
         let (generations, target) = self.catalog.with(|c| Ok((c.generations()?, c.target)))?;
         let mut count = 0;
         for g in generations {
-            if matches!(g.state, State::Rejected(_)) {
+            if matches!(g.state, State::Rejected(_) | State::AwaitingReindex) {
                 continue;
             }
             let paths = self.catalog.with(|c| c.db.pending(g.id, limit - count))?;

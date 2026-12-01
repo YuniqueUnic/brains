@@ -169,7 +169,12 @@ pub(crate) fn login(
     Ok(0)
 }
 
-pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> ClientResult<i32> {
+pub(crate) fn reindex(
+    client: &dyn Library,
+    all_pages: bool,
+    limit: usize,
+    intent: brains_domain::semantic_status::ReindexIntent,
+) -> ClientResult<i32> {
     let caps = client.capabilities()?;
     let configured_native = matches!(
         caps.runtime,
@@ -183,7 +188,7 @@ pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> Cl
     let mut processed = 0i64;
     let mut failed = 0usize;
     loop {
-        let page = client.reindex(cursor.as_deref(), limit)?;
+        let page = client.reindex(cursor.as_deref(), limit, intent)?;
         processed += page.processed;
         failed += page.failed.len();
         for failure in &page.failed {
@@ -201,7 +206,10 @@ pub(crate) fn reindex(client: &dyn Library, all_pages: bool, limit: usize) -> Cl
     }
     println!("reindexed {processed} files, {failed} failures");
     let mut target_ready = true;
-    if configured_native && let Some(s) = client.capabilities()?.semantic {
+    if configured_native
+        && intent == brains_domain::semantic_status::ReindexIntent::Requested
+        && let Some(s) = client.capabilities()?.semantic
+    {
         if let Some(projection) = &s.projection {
             let target = &projection.target;
             target_ready = target.phase == brains_domain::semantic_status::GenerationPhase::Active

@@ -43,7 +43,11 @@ pub trait SemanticRetriever: Send + Sync {
     fn query<'a>(&'a self, text: &'a str) -> BoxFuture<'a, DomainResult<SemanticCandidates>>;
     /// An explicit whole-vault maintenance request may resume paused work,
     /// including deletion jobs whose source HEAD has already been purged.
-    fn retry_failed(&self, limit: usize) -> BoxFuture<'_, DomainResult<usize>>;
+    fn retry_failed(
+        &self,
+        limit: usize,
+        intent: brains_domain::semantic_status::ReindexIntent,
+    ) -> BoxFuture<'_, DomainResult<usize>>;
     fn background_work(&self) -> SemanticWork;
     fn reconcile(&self, work: SemanticWork, limit: usize) -> BoxFuture<'_, DomainResult<usize>>;
     fn skipped_revisions(

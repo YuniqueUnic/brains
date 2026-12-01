@@ -45,7 +45,7 @@ fn read_head(file: &std::path::Path) -> DomainResult<Option<StoredHead>> {
 
 impl FsHeadStore {
     fn read_current(&self, path: &VaultPath) -> DomainResult<Option<StoredHead>> {
-        let stored = read_head(&self.store.head_file(path)?)?;
+        let stored = read_head(&self.store.head_file(path))?;
         if stored
             .as_ref()
             .is_some_and(|record| record.head.path != path.as_str())
@@ -95,10 +95,7 @@ impl HeadStore for FsHeadStore {
             .map_err(|e| DomainError::StorageUnavailable(format!("lock open: {e}")))?;
         lock.lock_exclusive()
             .map_err(|e| DomainError::StorageUnavailable(format!("lock acquire: {e}")))?;
-        let outcome = self
-            .store
-            .head_file(path)
-            .and_then(|target| self.under_lock(path, &target, expected, new_head));
+        let outcome = self.under_lock(path, &self.store.head_file(path), expected, new_head);
         // A post-rename directory sync error can leave the new HEAD visible.
         if !matches!(outcome, Ok(CasOutcome::PreconditionFailed)) {
             self.notify_change(&observer, path);
@@ -128,7 +125,7 @@ impl HeadStore for FsHeadStore {
             .map_err(|e| DomainError::StorageUnavailable(format!("lock open: {e}")))?;
         lock.lock_exclusive()
             .map_err(|e| DomainError::StorageUnavailable(format!("lock acquire: {e}")))?;
-        let target = self.store.head_file(path)?;
+        let target = self.store.head_file(path);
         let matches = match (self.read_current(path)?, expected) {
             (None, _) => true, // already gone — removal achieved
             (Some(current), ExpectedHead::StorageToken(token)) => current.storage_token == *token,
@@ -243,8 +240,7 @@ impl FsHeadStore {
                 let Some(record) = read_head(&file)? else {
                     continue;
                 };
-                if self.store.head_file(&record.head.path())?.file_name() != Some(name.as_os_str())
-                {
+                if self.store.head_file(&record.head.path()).file_name() != Some(name.as_os_str()) {
                     return Err(DomainError::StorageUnavailable(
                         "HEAD filename differs from its path digest".into(),
                     ));

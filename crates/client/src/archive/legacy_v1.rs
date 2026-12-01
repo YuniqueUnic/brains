@@ -1,19 +1,21 @@
 //! Read-only native format v1 source for the one-time upgrade. Remove after one
 //! minor release cycle of v2 migration support, and no later than 1.0.
-use super::{ArchiveSource, domain_error, invalid, io_error};
+use super::{ArchiveSource, domain_error, invalid, io_error, legacy_inventory::Inventory};
 use crate::{ClientResult, import::open_regular};
 use brains_api_types::Entry;
 use brains_domain::{ContentRef, EntryInfo, Head, HexId, Revision};
 use serde::de::DeserializeOwned;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(super) struct LegacyVault {
-    root: PathBuf,
-    vault: String,
+    pub(super) root: PathBuf,
+    pub(super) vault: String,
+    pub(super) inventory: Inventory,
+    pub(super) vacancies: RefCell<BTreeSet<String>>,
     /// Export reads the HEAD inventory twice. Report each location mismatch once.
     pub warnings: RefCell<BTreeSet<(String, String)>>,
 }
@@ -24,10 +26,14 @@ impl LegacyVault {
         if marker["format"] != "brains" || marker["format_version"] != 1 || marker["vault"] != vault
         {
             return Err(invalid(&format!(
-                "expected a native v1 format.json for vault {vault}"
+                "expected a native v1 format.json for vault {vault} at {}",
+                root.display()
             )));
         }
+        let inventory = Inventory::read(&root, vault)?;
         Ok(Self {
+            inventory,
+            vacancies: Default::default(),
             root,
             vault: vault.into(),
             warnings: Default::default(),
@@ -39,10 +45,14 @@ impl ArchiveSource for LegacyVault {
     fn entries(&self) -> ClientResult<Vec<Entry>> {
         let heads = self.root.join("heads");
         if !heads.symlink_metadata().map_err(io_error)?.is_dir() {
-            return Err(invalid("v1 heads must be a real directory"));
+            return Err(invalid(&format!(
+                "v1 heads must be a real directory: {}",
+                heads.display()
+            )));
         }
         let mut directories = vec![heads.clone()];
         let mut entries = Vec::new();
+        let mut claimed = BTreeMap::new();
         while let Some(dir) = directories.pop() {
             for entry in fs::read_dir(dir).map_err(io_error)? {
                 let entry = entry.map_err(io_error)?;
@@ -53,17 +63,14 @@ impl ArchiveSource for LegacyVault {
                     continue;
                 }
                 if !kind.is_file() {
-                    return Err(invalid("v1 heads contain a symlink or special file"));
+                    return Err(invalid(&format!(
+                        "v1 heads contain a symlink or special file: {}",
+                        file.display()
+                    )));
                 }
                 if file.extension() != Some(std::ffi::OsStr::new("json")) {
                     continue;
                 }
-                // R2 cold backups in the v1 layout can contain a purge vacancy.
-                if entry.metadata().map_err(io_error)?.len() == 0 {
-                    continue;
-                }
-                let head: Head = record(&self.root, &file)?;
-                head.validate().map_err(domain_error)?;
                 let spelling = file
                     .strip_prefix(&heads)
                     .expect("enumerated below heads")
@@ -72,6 +79,18 @@ impl ArchiveSource for LegacyVault {
                     .strip_suffix(".json")
                     .expect("JSON extension")
                     .replace(std::path::MAIN_SEPARATOR, "/");
+                if entry.metadata().map_err(io_error)?.len() == 0 {
+                    self.vacancies.borrow_mut().insert(spelling);
+                    continue;
+                }
+                let head: Head = record(&self.root, &file)?;
+                head.validate().map_err(domain_error)?;
+                if let Some(other) = claimed.insert(head.path.clone(), spelling.clone()) {
+                    return Err(invalid(&format!(
+                        "two v1 HEAD files claim {:?}: {:?} and {:?}",
+                        head.path, other, spelling
+                    )));
+                }
                 if spelling != head.path {
                     self.warnings
                         .borrow_mut()
@@ -115,13 +134,14 @@ impl LegacyVault {
     }
 
     pub fn optional_blob(&self, content: &ContentRef) -> ClientResult<Option<Vec<u8>>> {
-        let suffix = content
-            .key
-            .strip_prefix(&format!("vaults/{}/blobs/", self.vault))
-            .ok_or_else(|| invalid("v1 blob belongs to another vault"))?;
-        let Some(file) = open_regular(&self.root, &self.root.join("blobs").join(suffix))? else {
+        let Some((_, path)) =
+            self.inventory
+                .physical_blob(&self.root, &self.vault, &content.key)?
+        else {
             return Ok(None);
         };
+        let file = open_regular(&self.root, path)?
+            .ok_or_else(|| invalid(&format!("v1 blob changed: {}", path.display())))?;
         let size = u64::try_from(content.size).map_err(|_| invalid("invalid v1 blob size"))?;
         if size > brains_domain::Limits::default().max_attachment_bytes as u64 {
             return Err(invalid("v1 blob exceeds the native attachment limit"));

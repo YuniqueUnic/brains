@@ -462,3 +462,6 @@ pub struct TransferResult {
 pub struct DiffResult {
     pub diff: String,
 }
+
+/// Internal repair calls retain a migrated native vault's semantic activation boundary.
+pub const REINDEX_REPAIR_HEADER: &str = "x-brains-projection-repair";

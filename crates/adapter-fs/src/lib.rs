@@ -134,10 +134,9 @@ impl FsStore {
     }
 
     /// Storage file for a logical path: `heads/<sha256(logical-path)>.json`.
-    pub fn head_file(&self, path: &brains_domain::VaultPath) -> DomainResult<PathBuf> {
-        Ok(self
-            .heads_dir()
-            .join(format!("{}.json", digest(path.as_str()))))
+    pub fn head_file(&self, path: &brains_domain::VaultPath) -> PathBuf {
+        self.heads_dir()
+            .join(format!("{}.json", digest(path.as_str())))
     }
 
     pub fn revision_file(&self, revision: &brains_domain::HexId) -> PathBuf {
@@ -150,7 +149,7 @@ fn digest(identity: &str) -> String {
 }
 
 /// The exact path bytes identify both the HEAD and its cross-process lock.
-pub fn lock_file(locks_dir: &Path, logical_path: &str) -> PathBuf {
+pub(crate) fn lock_file(locks_dir: &Path, logical_path: &str) -> PathBuf {
     locks_dir.join(format!("{}.lock", digest(logical_path)))
 }
 
@@ -177,7 +176,7 @@ fn read_open_json(path: &Path, file: std::fs::File) -> DomainResult<serde_json::
 
 /// Write bytes to a sibling temp file, fsync, then atomically replace
 /// `target` (design §9.3 steps 3–4).
-pub fn atomic_write(target: &Path, bytes: &[u8]) -> DomainResult<()> {
+pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> DomainResult<()> {
     use std::io::Write;
     let dir = target
         .parent()
@@ -204,7 +203,7 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> DomainResult<()> {
 
 /// Unix supports syncing directory entries after publishing a file. Windows
 /// flushes the staged file, but does not expose the same directory-fsync contract.
-pub(crate) fn fsync_dir(dir: &Path) -> DomainResult<()> {
+pub fn fsync_dir(dir: &Path) -> DomainResult<()> {
     #[cfg(unix)]
     {
         std::fs::File::open(dir)

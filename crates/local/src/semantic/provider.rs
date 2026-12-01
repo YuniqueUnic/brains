@@ -201,7 +201,7 @@ impl Admission {
         usage.requests += 1;
         let bytes = serde_json::to_vec(&usage)
             .map_err(|_| EmbedError::unavailable("cannot encode embedding usage"))?;
-        brains_adapter_fs::atomic_write(&self.ledger, &bytes)
+        brains_adapter_fs::private_file::write(&self.ledger, bytes.as_slice())
             .map_err(|_| EmbedError::unavailable("cannot persist embedding usage"))
     }
 }
