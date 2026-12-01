@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::endpoint::{FileEndpoint, invalid, read_verified};
-use crate::export::{Manifest, check_portability};
+use crate::export::Manifest;
+use crate::materialize::check_portability;
 use crate::{ClientError, ClientResult, Precondition};
 
 #[derive(Default, serde::Serialize)]

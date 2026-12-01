@@ -11,7 +11,10 @@
 //! `sync` where it is safe.
 
 mod moves;
+mod pull;
+use crate::materialize::{LocalTree, Materialization};
 pub use moves::WorkingMove;
+pub use pull::pull;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -144,34 +147,6 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Files in the working directory (excluding `.brain/`), vault-relative.
-fn local_paths(root: &Path) -> ClientResult<BTreeMap<String, PathBuf>> {
-    let mut map = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        for entry in std::fs::read_dir(&directory).map_err(io)? {
-            let entry = entry.map_err(io)?;
-            if directory == root && entry.file_name() == ".brain" {
-                continue;
-            }
-            let path = entry.path();
-            if entry.file_type().map_err(io)?.is_dir() {
-                stack.push(path);
-            } else {
-                let relative = path
-                    .strip_prefix(root)
-                    .map_err(|e| invalid(&e.to_string()))?;
-                let logical = relative
-                    .to_str()
-                    .ok_or_else(|| invalid("working-copy path is not UTF-8"))?
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                map.insert(logical, path);
-            }
-        }
-    }
-    Ok(map)
-}
-
 /// `bsx checkout <dir> [--prefix <p>]`: write current files plus the manifest.
 pub fn checkout(
     endpoint: &dyn FileEndpoint,
@@ -184,34 +159,30 @@ pub fn checkout(
         ));
     }
     let prefix = brains_domain::path::normalize_prefix(prefix).unwrap_or("");
-    let files = endpoint.files_under((!prefix.is_empty()).then_some(prefix))?;
-    let mut manifest = Manifest::empty(prefix);
-    let mut written = 0usize;
-    for entry in &files {
-        if entry.state != "live" {
-            continue;
+    let files: Vec<_> = endpoint
+        .files_under((!prefix.is_empty()).then_some(prefix))?
+        .into_iter()
+        .filter(|entry| {
+            entry.state == "live" && brains_domain::path::prefix_has(prefix, &entry.path)
+        })
+        .collect();
+    let mut tree = Materialization::prepare(files.iter().map(|e| e.path.as_str()), None, [])?;
+    crate::export::publish_directory(output, |staging| {
+        let mut manifest = Manifest::empty(prefix);
+        for entry in files {
+            let content = tree.create(staging, endpoint, &entry)?;
+            manifest.files.insert(
+                entry.path,
+                BaseEntry {
+                    revision: entry.revision,
+                    sha256: content.sha256,
+                    state: "live".into(),
+                },
+            );
         }
-        if !prefix.is_empty() && !brains_domain::path::prefix_has(prefix, &entry.path) {
-            continue;
-        }
-        let bytes = endpoint.revision_bytes(&entry.path, &entry.revision)?;
-        let target = output.join(&entry.path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
-        }
-        std::fs::write(&target, &bytes).map_err(io)?;
-        manifest.files.insert(
-            entry.path.clone(),
-            BaseEntry {
-                revision: entry.revision.clone(),
-                sha256: hash(&bytes),
-                state: "live".into(),
-            },
-        );
-        written += 1;
-    }
-    write_manifest(output, &manifest)?;
-    Ok(written)
+        write_manifest(staging, &manifest)?;
+        Ok(manifest.files.len())
+    })
 }
 
 /// Compare the working directory, the manifest and the store.
@@ -224,17 +195,40 @@ fn status_with_detection(
     detect: bool,
 ) -> ClientResult<StatusReport> {
     let manifest = require_manifest(root)?;
-    let local = local_paths(root)?;
-    let store: BTreeMap<_, _> = endpoint
+    let local = LocalTree::read(root)?;
+    let store = scoped_files(endpoint, &manifest)?;
+    changes(root, &manifest, &local.files, &store, detect)
+}
+
+fn scoped_files(
+    endpoint: &dyn FileEndpoint,
+    manifest: &Manifest,
+) -> ClientResult<BTreeMap<String, brains_api_types::Entry>> {
+    Ok(endpoint
         .files_under((!manifest.prefix.is_empty()).then_some(manifest.prefix.as_str()))?
         .into_iter()
-        .map(|entry| (entry.path.clone(), entry))
-        .collect();
+        .filter(|entry| brains_domain::path::prefix_has(&manifest.prefix, &entry.path))
+        .map(|e| (e.path.clone(), e))
+        .collect())
+}
+
+fn changes(
+    root: &Path,
+    manifest: &Manifest,
+    local: &BTreeMap<String, PathBuf>,
+    store: &BTreeMap<String, brains_api_types::Entry>,
+    detect: bool,
+) -> ClientResult<StatusReport> {
     let mut report = StatusReport::default();
     let mut paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     paths.extend(local.keys().cloned());
     paths.extend(manifest.files.keys().cloned());
-    paths.extend(store.keys().cloned());
+    paths.extend(
+        store
+            .values()
+            .filter(|entry| entry.state == "live")
+            .map(|entry| entry.path.clone()),
+    );
     for path in paths {
         if !manifest.prefix.is_empty() && !brains_domain::path::prefix_has(&manifest.prefix, &path)
         {
@@ -270,176 +264,9 @@ fn status_with_detection(
         }
     }
     if detect {
-        report.moves = moves::detect(root, &report.rows, &manifest, &local)?;
+        report.moves = moves::detect(root, &report.rows, manifest, local)?;
     }
     Ok(report)
-}
-
-/// `bsx pull`: fast-forward unmodified files; three-way merge where both
-/// sides changed text and it is safe; conflicts are reported, never forced.
-pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientResult<PullReport> {
-    let mut manifest = require_manifest(root)?;
-    let report = status(endpoint, root)?;
-    let mut result = PullReport::default();
-    let store: BTreeMap<_, _> = endpoint
-        .files_under((!manifest.prefix.is_empty()).then_some(manifest.prefix.as_str()))?
-        .into_iter()
-        .map(|entry| (entry.path.clone(), entry))
-        .collect();
-    let local = local_paths(root)?;
-    for row in &report.rows {
-        let Some(base) = manifest.files.get(&row.path).cloned() else {
-            // Added on both sides with no common base: a conflict, reported
-            // like any other both-sides change.
-            if row.local == Some(SideChange::Added) && row.store == Some(SideChange::Added) {
-                result.conflicts.push(row.path.clone());
-                continue;
-            }
-            // New in the store, unknown locally: materialize it.
-            if let Some(entry) = store.get(&row.path)
-                && entry.state == "live"
-                && row.local.is_none()
-            {
-                if !dry_run {
-                    let bytes = endpoint.revision_bytes(&row.path, &entry.revision)?;
-                    let target = root.join(&row.path);
-                    if let Some(parent) = target.parent() {
-                        std::fs::create_dir_all(parent).map_err(io)?;
-                    }
-                    std::fs::write(&target, &bytes).map_err(io)?;
-                    manifest.files.insert(
-                        row.path.clone(),
-                        BaseEntry {
-                            revision: entry.revision.clone(),
-                            sha256: hash(&bytes),
-                            state: "live".into(),
-                        },
-                    );
-                }
-                result.updated += 1;
-            }
-            continue;
-        };
-        let store_entry = store.get(&row.path);
-        match (&row.local, &row.store) {
-            // Deleted locally, changed in store → conflict.
-            (Some(SideChange::Deleted), Some(_)) => result.conflicts.push(row.path.clone()),
-            // Changed locally, deleted in store → conflict.
-            (Some(_), Some(SideChange::Deleted)) => result.conflicts.push(row.path.clone()),
-            // Only the store moved: fast-forward the file.
-            (None, Some(_)) => match store_entry {
-                Some(entry) if entry.state == "live" => {
-                    if !dry_run {
-                        let bytes = endpoint.revision_bytes(&row.path, &entry.revision)?;
-                        let target = root.join(&row.path);
-                        if let Some(parent) = target.parent() {
-                            std::fs::create_dir_all(parent).map_err(io)?;
-                        }
-                        std::fs::write(&target, &bytes).map_err(io)?;
-                        manifest.files.insert(
-                            row.path.clone(),
-                            BaseEntry {
-                                revision: entry.revision.clone(),
-                                sha256: hash(&bytes),
-                                state: "live".into(),
-                            },
-                        );
-                    }
-                    result.updated += 1;
-                }
-                // Trashed (or purged) in store: remove the local file.
-                _ => {
-                    if !dry_run {
-                        if let Some(disk) = local.get(&row.path) {
-                            std::fs::remove_file(disk).map_err(io)?;
-                        }
-                        manifest.files.insert(
-                            row.path.clone(),
-                            BaseEntry {
-                                revision: store_entry
-                                    .map(|entry| entry.revision.clone())
-                                    .unwrap_or_default(),
-                                sha256: String::new(),
-                                state: "trashed".into(),
-                            },
-                        );
-                    }
-                    result.removed += 1;
-                }
-            },
-            // Both changed: three-way text merge where a base blob survives.
-            (Some(SideChange::Modified), Some(SideChange::Modified)) => {
-                let Some(entry) = store_entry.filter(|entry| entry.state == "live") else {
-                    result.conflicts.push(row.path.clone());
-                    continue;
-                };
-                let Some(disk_path) = local.get(&row.path) else {
-                    result.conflicts.push(row.path.clone());
-                    continue;
-                };
-                let (store_bytes, _) =
-                    crate::endpoint::read_verified(endpoint, &row.path, &entry.revision)?;
-                let merged = merge_with_base(
-                    endpoint,
-                    &row.path,
-                    &base,
-                    &std::fs::read(disk_path).map_err(io)?,
-                    &store_bytes,
-                );
-                match merged {
-                    Ok(bytes) => {
-                        if !dry_run {
-                            std::fs::write(disk_path, &bytes).map_err(io)?;
-                            // The merged file is committed on the next push;
-                            // the manifest base follows the store revision so
-                            // status stays meaningful until then.
-                            manifest.files.insert(
-                                row.path.clone(),
-                                BaseEntry {
-                                    revision: entry.revision.clone(),
-                                    sha256: hash(&store_bytes),
-                                    state: "live".into(),
-                                },
-                            );
-                        }
-                        result.merged += 1;
-                    }
-                    Err(_) => result.conflicts.push(row.path.clone()),
-                }
-            }
-            // Only the local side moved, or nothing to do.
-            _ => {}
-        }
-    }
-    if !dry_run {
-        write_manifest(root, &manifest)?;
-    }
-    Ok(result)
-}
-
-/// Three-way merge: ancestor = manifest base blob, ours = local file,
-/// theirs = store bytes. Binary or missing base → Err (reported as conflict).
-fn merge_with_base(
-    endpoint: &dyn FileEndpoint,
-    path: &str,
-    base: &BaseEntry,
-    ours: &[u8],
-    theirs: &[u8],
-) -> ClientResult<Vec<u8>> {
-    let (ancestor, content) = crate::endpoint::read_verified(endpoint, path, &base.revision)?;
-    if !brains_domain::is_text_media(&content.media_type) {
-        return Err(invalid("binary files never merge"));
-    }
-    let (Ok(ancestor), Ok(ours), Ok(theirs)) = (
-        std::str::from_utf8(&ancestor),
-        std::str::from_utf8(ours),
-        std::str::from_utf8(theirs),
-    ) else {
-        return Err(invalid("binary files never merge"));
-    };
-    diffy::merge(ancestor, ours, theirs)
-        .map(|merged| merged.into_bytes())
-        .map_err(|_| invalid("overlapping text edits"))
 }
 
 /// `bsx push`: write local changes with the manifest's CAS preconditions

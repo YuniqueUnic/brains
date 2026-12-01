@@ -3,12 +3,10 @@
 //! portability checks, publish atomically with a manifest. Per-file
 //! consistency — never a whole-vault snapshot claim.
 
+use crate::materialize::Materialization;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
-use brains_domain::path::check_portable_segment;
-
-use crate::endpoint::{FileEndpoint, read_verified};
+use crate::endpoint::FileEndpoint;
 use crate::{ClientError, ClientResult};
 
 #[derive(Serialize, Deserialize)]
@@ -61,11 +59,11 @@ pub fn export_working_tree(
     })
 }
 
-/// Shared staging lifecycle for both portable formats; failures leave no output.
-pub(crate) fn publish_directory(
+/// Publish a complete new directory in one rename after all entries and its manifest are written.
+pub(crate) fn publish_directory<T>(
     output: &std::path::Path,
-    write: impl FnOnce(&std::path::Path) -> ClientResult<String>,
-) -> ClientResult<String> {
+    write: impl FnOnce(&std::path::Path) -> ClientResult<T>,
+) -> ClientResult<T> {
     if output.symlink_metadata().is_ok() {
         return Err(crate::endpoint::invalid("output already exists"));
     }
@@ -76,11 +74,12 @@ pub(crate) fn publish_directory(
         ".brains-export-{}",
         brains_domain::HexId::generate()
     ));
-    std::fs::create_dir_all(&staging).map_err(io_err)?;
+    std::fs::create_dir_all(parent).map_err(io_err)?;
+    std::fs::create_dir(&staging).map_err(io_err)?;
     let result = (|| {
         let report = write(&staging)?;
         if output.symlink_metadata().is_ok() {
-            return Err(crate::endpoint::invalid("output appeared during export"));
+            return Err(crate::endpoint::invalid("output appeared while publishing"));
         }
         std::fs::rename(&staging, output).map_err(io_err)?;
         Ok(report)
@@ -99,18 +98,18 @@ fn export_into_staging(
 ) -> ClientResult<Manifest> {
     // Phase 1: enumerate the authoritative listing to the end.
     let listed = client.current_files()?;
-    check_portability(
-        &listed
+    let mut tree = Materialization::prepare(
+        listed
             .iter()
             .filter(|entry| entry.state == "live")
-            .map(|entry| entry.path.clone())
-            .collect::<Vec<_>>(),
+            .map(|entry| entry.path.as_str()),
+        None,
+        [],
     )?;
 
     // Phase 2: download each entry's recorded immutable revision.
     let mut entries: Vec<ManifestEntry> = Vec::new();
     let mut tombstones: Vec<ManifestTombstone> = Vec::new();
-    let mut directories = HashSet::new();
     for entry in &listed {
         if entry.state == "trashed" {
             tombstones.push(ManifestTombstone {
@@ -122,15 +121,14 @@ fn export_into_staging(
         // The authoritative digest lives on the revision record (store
         // listing entries carry none): fetch it, download the immutable
         // bytes, and refuse any mismatch — the §14.5 recovery premise.
-        let (bytes, content) = read_verified(client, &entry.path, &entry.revision)?;
-        write_entry_file(staging, &entry.path, &bytes, &mut directories)?;
+        let content = tree.create(staging, client, entry)?;
         restore_executable(&staging.join(&entry.path), content.executable)?;
         entries.push(ManifestEntry {
             path: entry.path.clone(),
             revision: entry.revision.clone(),
             generation: entry.generation,
             sha256: content.sha256,
-            size: bytes.len() as i64,
+            size: content.size,
             executable_restored: cfg!(unix),
             executable: content.executable,
             media_type: content.media_type,
@@ -158,93 +156,8 @@ fn export_into_staging(
     Ok(manifest)
 }
 
-fn write_entry_file(
-    root: &std::path::Path,
-    logical: &str,
-    bytes: &[u8],
-    directories: &mut HashSet<std::path::PathBuf>,
-) -> ClientResult<()> {
-    use std::io::Write;
-
-    // Unicode folding is a portability preflight, not a model of every OS.
-    // Only reuse directories created for this exact spelling. The filesystem
-    // must reject any additional alias rather than silently merge two paths.
-    if let Some((parent, _)) = logical.rsplit_once('/') {
-        let mut directory = root.to_path_buf();
-        for part in parent.split('/') {
-            directory.push(part);
-            if directories.insert(directory.clone()) {
-                std::fs::create_dir(&directory).map_err(io_err)?;
-            }
-        }
-    }
-    let target = root.join(logical);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-        .and_then(|mut file| file.write_all(bytes))
-        .map_err(io_err)
-}
-
-/// The checks export_raw.py also applies: reserved names, portable segments,
-/// case-fold collisions, file/dir conflicts.
-pub(crate) fn check_portability(paths: &[String]) -> ClientResult<()> {
-    let mut folded_dirs: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let mut folded_files: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for path in paths {
-        brains_domain::VaultPath::new(path)
-            .map_err(|error| crate::endpoint::invalid(&error.to_string()))?;
-        let parts: Vec<&str> = path.split('/').collect();
-        for (index, part) in parts.iter().enumerate() {
-            check_portable_segment(part).map_err(|reason| ClientError {
-                status: 422,
-                code: Some("INVALID_FORMAT".into()),
-                message: format!("path `{path}` is not portable: {reason}"),
-                current_revision: None,
-                retry_after: None,
-            })?;
-            let original = parts[..=index].join("/");
-            let folded = unicase::UniCase::new(&original).to_folded_case();
-            if index + 1 < parts.len() {
-                if let Some(existing) = folded_files.get(&folded) {
-                    return Err(collide(existing, &original));
-                }
-                if let Some(existing) = folded_dirs.get(&folded) {
-                    if existing != &original {
-                        return Err(collide(existing, &original));
-                    }
-                } else {
-                    folded_dirs.insert(folded, original);
-                }
-            } else {
-                if folded_dirs.contains_key(&folded) {
-                    return Err(collide(folded_dirs.get(&folded).unwrap(), &original));
-                }
-                if let Some(existing) = folded_files.get(&folded) {
-                    return Err(collide(existing, &original));
-                }
-                folded_files.insert(folded, original);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn collide(a: &str, b: &str) -> ClientError {
-    ClientError {
-        status: 422,
-        code: Some("INVALID_FORMAT".into()),
-        message: format!("path collision on export: `{a}` vs `{b}`"),
-        current_revision: None,
-        retry_after: None,
-    }
-}
-
 fn io_err(e: std::io::Error) -> ClientError {
-    ClientError::transport(format!("export io: {e}"))
+    ClientError::transport(format!("working tree I/O: {e}"))
 }
 
 fn now_rfc3339() -> String {
