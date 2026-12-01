@@ -3,6 +3,9 @@
 import type * as types from "./brains";
 
 export namespace brains {
+    export interface FilesFileProvenanceRequest {
+        path: string;
+    }
     export interface FilesUpdateResourceSettingsRequest {
         body: types.brains.ResourceSettingsInput;
     }

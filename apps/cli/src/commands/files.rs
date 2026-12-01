@@ -9,7 +9,7 @@ pub(crate) fn cat(client: &dyn Library, path: &str) -> ClientResult<i32> {
             if let Some(entry) =
                 client.current_entry(path, brains_application::listing::ListSource::Store)?
             {
-                eprintln!("Searching history for the move destination of {path}…");
+                eprintln!("Checking the move destination of {path}…");
                 let provenance = brains_client::refactor::move_provenance(client, &entry)?;
                 if let Some(target) = provenance.moved_to {
                     error.message = format!("{path} moved to {target}");
@@ -41,7 +41,7 @@ pub(crate) fn stat(client: &dyn Library, path: &str, json: bool) -> ClientResult
         other => (other?, None),
     };
     if trashed.is_some() {
-        eprintln!("Searching history for the move destination of {path}…");
+        eprintln!("Checking the move destination of {path}…");
     }
     let origin = brains_client::refactor::move_provenance(client, &entry)?;
     if let Some(mut error) = trashed
@@ -94,7 +94,13 @@ pub(crate) fn stat(client: &dyn Library, path: &str, json: bool) -> ClientResult
     Ok(0)
 }
 
-pub(super) fn report_semantic(result: &brains_api_types::MutationResult) {
+pub(super) fn report_index_state(result: &brains_api_types::MutationResult) {
+    if result.index_state == "pending" {
+        eprintln!(
+            "bsx: saved revision {}. Its index is pending. A reindex may be required.",
+            result.entry.revision
+        );
+    }
     if result.semantic_state.as_deref() == Some("blocked") {
         eprintln!(
             "bsx: saved revision {}, semantic indexing is blocked; see capabilities and reindex",
@@ -157,7 +163,7 @@ pub(crate) fn put(
         precondition,
         operation_id.as_deref(),
     )?;
-    report_semantic(&result);
+    report_index_state(&result);
     println!(
         "{} gen={} rev={}",
         if result.entry.generation == 1 {
@@ -228,7 +234,7 @@ pub(crate) fn restore(
     if_current: &str,
 ) -> ClientResult<i32> {
     let result = Library::restore(client, path, revision, if_current, None)?;
-    report_semantic(&result);
+    report_index_state(&result);
     println!(
         "restored gen={} rev={}",
         result.entry.generation, result.entry.revision
@@ -254,7 +260,7 @@ pub(crate) fn patch(
     };
     let result = client.patch(path, if_revision, body, None)?;
     if let Some(committed) = result.committed {
-        report_semantic(&committed);
+        report_index_state(&committed);
         println!(
             "patched gen={} rev={}",
             committed.entry.generation, committed.entry.revision
@@ -327,6 +333,7 @@ pub(crate) fn edit(client: &dyn Library, path: &str, if_revision: &str) -> Clien
         None,
     ) {
         Ok(result) => {
+            report_index_state(&result);
             let _ = std::fs::remove_file(&temp);
             println!(
                 "saved gen={} rev={}",

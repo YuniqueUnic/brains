@@ -10,6 +10,11 @@ import { xjson } from "xidl-typescript-codec";
 
     export namespace brains {
 
+    export const FilesFileProvenanceRequestSchema = z.object({
+            path: z.coerce.string(),
+        });
+    export type FilesFileProvenanceRequest = z.infer<typeof FilesFileProvenanceRequestSchema>;
+
     export const FilesUpdateResourceSettingsRequestSchema = z.object({
             body: models.brains.ResourceSettingsInputSchema,
         });

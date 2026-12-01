@@ -43,6 +43,10 @@ pub trait Library: crate::archive::ArchiveEndpoint {
         })
     }
     fn capabilities(&self) -> ClientResult<Capabilities>;
+    fn file_provenance(
+        &self,
+        path: &str,
+    ) -> ClientResult<brains_application::provenance::FileProvenance>;
     /// Choose a maintenance batch size within the server's advertised limit.
     fn reindex_page_size(&self, requested: usize) -> ClientResult<usize> {
         Ok(self.capabilities()?.limits.reindex_page_size(requested))

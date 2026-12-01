@@ -7,6 +7,7 @@ pub mod content;
 pub mod convert;
 pub mod embedding;
 pub mod index;
+pub mod provenance;
 pub mod resources;
 pub mod semantic;
 pub mod store;

@@ -77,6 +77,30 @@ impl FlakyIndex {
 }
 
 impl IndexStore for FlakyIndex {
+    async fn covered_chain(
+        &self,
+        path: &str,
+    ) -> brains_domain::DomainResult<Option<brains_ports::provenance::CoveredChain>> {
+        self.inner.covered_chain(path).await
+    }
+    async fn index_receipts(
+        &self,
+        page: &brains_ports::provenance::ReceiptPage<'_>,
+    ) -> brains_domain::DomainResult<()> {
+        self.inner.index_receipts(page).await
+    }
+    async fn matched_copies(
+        &self,
+        key: &brains_ports::provenance::TransferKey<'_>,
+        source_chain: &str,
+        source_generation: i64,
+        ranges: &[brains_ports::provenance::PathRange],
+    ) -> brains_domain::DomainResult<Vec<brains_ports::provenance::CopyTarget>> {
+        self.inner
+            .matched_copies(key, source_chain, source_generation, ranges)
+            .await
+    }
+
     fn full_text_search(&self) -> brains_domain::FullTextSearch {
         self.inner.full_text_search()
     }
@@ -92,8 +116,12 @@ impl IndexStore for FlakyIndex {
         self.inner.upsert(projection).await
     }
 
-    async fn remove_path(&self, path: &str) -> brains_domain::DomainResult<()> {
-        self.inner.remove_path(path).await
+    async fn remove_path(
+        &self,
+        path: &str,
+        chain: Option<&brains_ports::provenance::CoveredChain>,
+    ) -> brains_domain::DomainResult<()> {
+        self.inner.remove_path(path, chain).await
     }
 
     async fn scan_literal(

@@ -10,6 +10,7 @@ pub mod content;
 pub mod listing;
 pub mod patch;
 pub mod projection;
+pub mod provenance;
 pub mod query;
 pub mod reindex;
 pub mod resource_settings;

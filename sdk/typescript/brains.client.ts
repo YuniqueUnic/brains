@@ -52,6 +52,30 @@ import {
                 this.codecs = options.codecs ?? {};
             }
 
+                async file_provenance(path: string): Promise<types.brains.FileProvenance> {
+                    const parsed = ifaceSchemas.brains.FilesFileProvenanceRequestSchema.parse({ "path": path });
+                    let xidlPath = "/files/provenance";
+                    const query = new URLSearchParams();
+                    appendParam(query, "path", path, false, false);
+                    const headers = new Headers(this.defaultHeaders);
+                    const cookies: string[] = [];
+                    applyCookies(headers, cookies);
+                    applyClientAuth(xidlPath, query, headers, this.auth, []);
+                    const queryString = query.toString();
+                    if (queryString.length > 0) {
+                        xidlPath = `${xidlPath}?${queryString}`;
+                    }
+                    const url = joinUrl(this.baseUrl, xidlPath);
+                    headers.set("Accept", "application/json");
+            const resp = await this.fetchImpl(url, { method: "GET", headers });
+            if (!resp.ok) {
+                await this.throwFileProvenanceError(resp);
+
+            }
+            const responseBody = await decodeOptionalResponseBody(resp, "application/json", this.codecs);
+            return ifaceSchemas.models.brains.FileProvenanceSchema.parse(deserialize(responseBody, ifaceSchemas.models.brains.FileProvenanceSchema)) as types.brains.FileProvenance;
+        }
+
                 async capabilities(): Promise<types.brains.Capabilities> {
                     let xidlPath = "/capabilities";
                     const query = new URLSearchParams();
@@ -674,6 +698,77 @@ import {
             return;
         }
 
+
+            async throwFileProvenanceError(resp: Response): Promise<never> {
+                const status = resp.status;
+                if (status === 400) {
+                    const bodySchema = z.object({ "error": ifaceSchemas.models.brains.ErrorDetailSchema,  });
+                    const rawBody = await resp.clone().json().catch(() => undefined);
+                    if (rawBody == null || rawBody["error"] === undefined) throw await parseXidlError(resp);
+                    const decoded = bodySchema.safeParse(deserialize(rawBody, bodySchema));
+                    if (!decoded.success) throw await parseXidlError(resp);
+                    const body = decoded.data;
+                    throw new $xidlErrors.BadRequest({
+                        "error": body["error"] as never,
+                        });
+                }
+                if (status === 403) {
+                    const bodySchema = z.object({ "error": ifaceSchemas.models.brains.ErrorDetailSchema,  });
+                    const rawBody = await resp.clone().json().catch(() => undefined);
+                    if (rawBody == null || rawBody["error"] === undefined) throw await parseXidlError(resp);
+                    const decoded = bodySchema.safeParse(deserialize(rawBody, bodySchema));
+                    if (!decoded.success) throw await parseXidlError(resp);
+                    const body = decoded.data;
+                    throw new $xidlErrors.Forbidden({
+                        "error": body["error"] as never,
+                        });
+                }
+                if (status === 404) {
+                    const bodySchema = z.object({ "error": ifaceSchemas.models.brains.ErrorDetailSchema,  });
+                    const rawBody = await resp.clone().json().catch(() => undefined);
+                    if (rawBody == null || rawBody["error"] === undefined) throw await parseXidlError(resp);
+                    const decoded = bodySchema.safeParse(deserialize(rawBody, bodySchema));
+                    if (!decoded.success) throw await parseXidlError(resp);
+                    const body = decoded.data;
+                    throw new $xidlErrors.NotFound({
+                        "error": body["error"] as never,
+                        });
+                }
+                if (status === 503) {
+                    const bodySchema = z.object({ "error": ifaceSchemas.models.brains.ErrorDetailSchema,  });
+                    const rawBody = await resp.clone().json().catch(() => undefined);
+                    if (rawBody == null || rawBody["error"] === undefined) throw await parseXidlError(resp);
+                    const decoded = bodySchema.safeParse(deserialize(rawBody, bodySchema));
+                    if (!decoded.success) throw await parseXidlError(resp);
+                    const body = decoded.data;
+                    throw new $xidlErrors.ServiceUnavailable({
+                        "error": body["error"] as never,
+                        });
+                }
+                if (status === 500) {
+                    const bodySchema = z.object({ "error": ifaceSchemas.models.brains.ErrorDetailSchema,  });
+                    const rawBody = await resp.clone().json().catch(() => undefined);
+                    if (rawBody == null || rawBody["error"] === undefined) throw await parseXidlError(resp);
+                    const decoded = bodySchema.safeParse(deserialize(rawBody, bodySchema));
+                    if (!decoded.success) throw await parseXidlError(resp);
+                    const body = decoded.data;
+                    throw new $xidlErrors.Internal({
+                        "error": body["error"] as never,
+                        });
+                }
+                if (status === 429) {
+                    const bodySchema = z.object({ "error": ifaceSchemas.models.brains.ErrorDetailSchema,  });
+                    const rawBody = await resp.clone().json().catch(() => undefined);
+                    if (rawBody == null || rawBody["error"] === undefined) throw await parseXidlError(resp);
+                    const decoded = bodySchema.safeParse(deserialize(rawBody, bodySchema));
+                    if (!decoded.success) throw await parseXidlError(resp);
+                    const body = decoded.data;
+                    throw new $xidlErrors.QuotaExceeded({
+                        "error": body["error"] as never,
+                        });
+                }
+                throw await parseXidlError(resp);
+            }
 
             async throwResourceStatusError(resp: Response): Promise<never> {
                 const status = resp.status;

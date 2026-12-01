@@ -594,6 +594,33 @@
           }
         ]
       },
+      "brains.FileProvenance": {
+        "properties": {
+          "copied_from": {
+            "$ref": "#/components/schemas/brains.CopiedFrom"
+          },
+          "head_revision": {
+            "type": "string"
+          },
+          "moved_from": {
+            "type": "string"
+          },
+          "moved_to": {
+            "type": "string"
+          },
+          "reindex_required": {
+            "type": "boolean"
+          },
+          "root_revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "head_revision",
+          "reindex_required"
+        ],
+        "type": "object"
+      },
       "brains.Forbidden": {
         "properties": {
           "error": {
@@ -3505,6 +3532,97 @@
               }
             },
             "description": "Error: NotImplemented"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.ServiceUnavailable"
+                }
+              }
+            },
+            "description": "Error: ServiceUnavailable"
+          }
+        },
+        "security": [],
+        "tags": [
+          "Files"
+        ]
+      }
+    },
+    "/files/provenance": {
+      "get": {
+        "operationId": "brains.Files.file_provenance",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.FileProvenance"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.BadRequest"
+                }
+              }
+            },
+            "description": "Error: BadRequest"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.Forbidden"
+                }
+              }
+            },
+            "description": "Error: Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.NotFound"
+                }
+              }
+            },
+            "description": "Error: NotFound"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.QuotaExceeded"
+                }
+              }
+            },
+            "description": "Error: QuotaExceeded"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/brains.Internal"
+                }
+              }
+            },
+            "description": "Error: Internal"
           },
           "503": {
             "content": {

@@ -443,36 +443,20 @@ impl<H: Head, R: Rev, B: Blob, I: Idx> contract::Files for FilesService<H, R, B,
         })
     }
 
+    async fn file_provenance(
+        &self,
+        path: String,
+    ) -> Result<contract::FileProvenance, contract::FilesFileProvenanceError> {
+        self.lookup_provenance(path).await
+    }
+
     async fn list_revisions(
         &self,
         path: String,
         limit: Option<i64>,
         cursor: Option<String>,
     ) -> Result<contract::HistoryPage, contract::FilesListRevisionsError> {
-        let ctx = current();
-        let rid = ctx.request_id.as_str();
-        let path = VaultPath::new(&path).map_err(|e| list_revisions_error(e, rid))?;
-        let limit = clamp_limit(
-            limit,
-            self.state.limits.history_page_max,
-            self.state.limits.history_page_max,
-        )
-        .map_err(|e| list_revisions_error(e, rid))?;
-        let page = self
-            .state
-            .vault
-            .history_page(ctx.auth.principal(), &path, cursor.as_deref(), limit)
-            .await
-            .map_err(|e| list_revisions_error(e, rid))?;
-        Ok(contract::HistoryPage {
-            items: page
-                .items
-                .iter()
-                .map(|rev| revision_dto(rev, "reachable"))
-                .collect(),
-            anchor_revision: page.anchor_revision,
-            next_cursor: page.next_cursor,
-        })
+        self.history_page(path, limit, cursor).await
     }
 
     async fn get_revision(
@@ -494,7 +478,11 @@ impl<H: Head, R: Rev, B: Blob, I: Idx> contract::Files for FilesService<H, R, B,
         let etag = quoted_etag(record.revision.as_str());
         if format.as_deref() == Some("meta") {
             return Ok(contract::FilesGetRevisionResponse {
-                r#return: contract::RevisionPayload::Json(revision_dto(&record, "unknown")),
+                r#return: contract::RevisionPayload::Json(revision_dto(
+                    &record,
+                    "unknown",
+                    ctx.auth.principal(),
+                )),
                 etag: Some(etag),
                 media_type: None,
                 content_disposition: None,

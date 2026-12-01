@@ -191,6 +191,17 @@ error_from_domain!(
     ]
 );
 error_from_domain!(
+    file_provenance_error,
+    FilesFileProvenanceError,
+    [
+        BadRequest,
+        Forbidden,
+        NotFound,
+        ServiceUnavailable,
+        Internal
+    ]
+);
+error_from_domain!(
     list_revisions_error,
     FilesListRevisionsError,
     [

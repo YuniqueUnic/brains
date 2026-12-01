@@ -11,6 +11,9 @@ pub mod resources;
 pub mod settings;
 
 use brains_domain::path::normalize_prefix;
+use brains_ports::provenance::{
+    self, CopyTarget, CoveredChain, PathRange, ReceiptPage, TransferKey,
+};
 use std::future::Future;
 
 use brains_domain::{DomainError, DomainResult, FileKind};
@@ -223,20 +226,116 @@ impl From<LinkDbRow> for LinkRow {
 }
 
 impl IndexStore for D1Index {
+    fn covered_chain(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = DomainResult<Option<CoveredChain>>> + Send {
+        SendFuture::new(async move {
+            let mut rows = self
+                .query::<CoveredChain>("provenance coverage", provenance::COVERAGE, &[js_str(path)])
+                .await?;
+            Ok(rows.pop())
+        })
+    }
+
+    fn index_receipts(
+        &self,
+        page: &ReceiptPage<'_>,
+    ) -> impl Future<Output = DomainResult<()>> + Send {
+        SendFuture::new(async move {
+            if let Some(start) = &page.start {
+                self.execute(
+                    "start provenance chain",
+                    provenance::START,
+                    &[
+                        js_str(page.path),
+                        js_str(page.chain),
+                        js_str(start.head),
+                        js_num(start.generation),
+                        js_opt(start.previous.map(|c| c.chain.as_str())),
+                        js_opt(start.previous.map(|c| c.head.as_str())),
+                    ],
+                )
+                .await?;
+            }
+            if !page.receipts.is_empty() {
+                let json = serde_json::to_string(&page.receipts).expect("receipts serialize");
+                self.execute(
+                    "provenance receipts",
+                    provenance::WRITE_RECEIPTS,
+                    &[
+                        js_str(page.chain),
+                        js_str(&json),
+                        js_str(page.path),
+                        js_str(page.snapshot),
+                        js_str(page.anchor),
+                    ],
+                )
+                .await?;
+            }
+            if let Some(head) = &page.publish {
+                self.execute(
+                    "provenance watermark",
+                    provenance::PUBLISH,
+                    &[
+                        js_str(page.path),
+                        js_str(page.chain),
+                        js_str(page.snapshot),
+                        js_num(head.generation),
+                        js_str(head.root),
+                        js_str(page.anchor),
+                    ],
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn matched_copies(
+        &self,
+        key: &TransferKey<'_>,
+        source_chain: &str,
+        source_generation: i64,
+        ranges: &[PathRange],
+    ) -> impl Future<Output = DomainResult<Vec<CopyTarget>>> + Send {
+        SendFuture::new(async move {
+            let ranges = serde_json::to_string(ranges).expect("path ranges serialize");
+            self.query(
+                "matched copies",
+                provenance::MATCHED_COPIES,
+                &[
+                    js_str(key.source),
+                    js_str(key.revision),
+                    js_str(key.operation),
+                    js_str(source_chain),
+                    js_num(source_generation),
+                    js_str(&ranges),
+                ],
+            )
+            .await
+        })
+    }
+
     fn full_text_search(&self) -> brains_domain::FullTextSearch {
         brains_domain::FullTextSearch::Fts5
     }
 
-    fn remove_path(&self, path: &str) -> impl Future<Output = DomainResult<()>> + Send {
-        let path = path.to_owned();
+    fn remove_path(
+        &self,
+        path: &str,
+        chain: Option<&CoveredChain>,
+    ) -> impl Future<Output = DomainResult<()>> + Send {
         SendFuture::new(async move {
-            // The files_ad trigger cascades the FTS row, links and tags.
-            self.execute(
-                "index remove",
-                "DELETE FROM files WHERE path = ?1",
-                &[js_str(&path)],
-            )
-            .await
+            let params = [
+                js_str(path),
+                js_opt(chain.map(|c| c.chain.as_str())),
+                js_opt(chain.map(|c| c.head.as_str())),
+            ];
+            self.execute("index remove", provenance::REMOVE_FILE, &params)
+                .await?;
+            self.execute("release provenance chain", provenance::RELEASE, &params)
+                .await
         })
     }
 

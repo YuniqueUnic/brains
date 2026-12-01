@@ -168,7 +168,17 @@ async fn reindex_refreshes_old_projection_with_repeated_relations() {
     old.tags_json = r#"["rust","rust"]"#.into();
     old.links_json =
         r#"[{"target":"target.md","kind":"link"},{"target":"target.md","kind":"link"}]"#.into();
-    vault.index.remove_path("source.md").await.unwrap();
+    let chain = vault
+        .index
+        .covered_chain("source.md")
+        .await
+        .unwrap()
+        .unwrap();
+    vault
+        .index
+        .remove_path("source.md", Some(&chain))
+        .await
+        .unwrap();
     vault.index.upsert(&old).await.unwrap();
 
     // Same HEAD and generation: the parser version admits the repaired projection.
@@ -213,7 +223,17 @@ async fn reindex_reparses_yaml_tags_without_republishing_the_document() {
     // explicit so forgetting to advance PARSER_VERSION cannot pass this check.
     old.parser_version = 2;
     old.tags_json = r#"["a","b","yes"]"#.into();
-    vault.index.remove_path("quoted.md").await.unwrap();
+    let chain = vault
+        .index
+        .covered_chain("quoted.md")
+        .await
+        .unwrap()
+        .unwrap();
+    vault
+        .index
+        .remove_path("quoted.md", Some(&chain))
+        .await
+        .unwrap();
     vault.index.upsert(&old).await.unwrap();
 
     let rebuilt = vault.reindex_page(&owner, None, 5).await.unwrap();

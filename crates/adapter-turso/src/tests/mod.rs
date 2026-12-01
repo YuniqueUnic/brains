@@ -181,7 +181,7 @@ async fn full_text_preview_and_mutations_follow_current_projection() {
             .1,
         "r2"
     );
-    index.remove_path("a.md").await.unwrap();
+    index.remove_path("a.md", None).await.unwrap();
     assert!(
         index
             .search_fts("replacement", None, &[], &MetaFilter::default(), 0, 10)

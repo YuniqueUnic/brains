@@ -133,6 +133,7 @@ impl Capabilities {
             ("trash".into(), true),
             ("patch".into(), true),
             ("copy".into(), true),
+            ("copy_provenance_index".into(), true),
             ("move".into(), true),
             ("diff".into(), true),
             ("export".into(), true),

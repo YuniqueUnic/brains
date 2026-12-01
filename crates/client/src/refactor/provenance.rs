@@ -1,9 +1,26 @@
-//! Read reachable move provenance using the existing paged history and immutable revision APIs.
+//! Use the instance's advertised provenance reader for move hints and copy ancestry.
 use super::{catalog::read_prefixes, scopes};
 use crate::{ClientResult, Library};
 use brains_api_types::{Entry, RevisionDto};
 use brains_application::listing::{ListQuery, ListSource};
 use brains_sdk::planner::{HistoryPoint, HistoryRecord, HistoryWalk};
+
+#[derive(Clone, Copy)]
+enum Reader {
+    Indexed,
+    Paged,
+}
+
+impl Reader {
+    fn advertised(client: &dyn Library) -> ClientResult<Self> {
+        let features = client.capabilities()?.features;
+        Ok(if features.get("copy_provenance_index") == Some(&true) {
+            Self::Indexed
+        } else {
+            Self::Paged
+        })
+    }
+}
 
 fn history_record(item: &RevisionDto) -> HistoryRecord {
     HistoryRecord {
@@ -144,6 +161,33 @@ pub struct MoveProvenance {
 }
 
 pub fn move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<MoveProvenance> {
+    match Reader::advertised(client)? {
+        Reader::Indexed => {
+            let view = client.file_provenance(&entry.path)?;
+            if view.head_revision != entry.revision
+                || view.root_revision.is_none()
+                || view.reindex_required
+            {
+                return Ok(MoveProvenance {
+                    provenance_notice: Some(
+                        "move provenance is unconfirmed at this revision; reindex may be required"
+                            .into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+            Ok(MoveProvenance {
+                moved_from: view.moved_from,
+                moved_to: view.moved_to,
+                provenance_notice: None,
+            })
+        }
+        Reader::Paged => paged_move_provenance(client, entry),
+    }
+}
+
+// Retire the bounded scan once the minimum supported server version includes the index.
+fn paged_move_provenance(client: &dyn Library, entry: &Entry) -> ClientResult<MoveProvenance> {
     let mut result = MoveProvenance::default();
     let mut budget = SearchBudget {
         remaining: MAX_PROVENANCE_PAGES,
