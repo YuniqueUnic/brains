@@ -156,7 +156,7 @@ pnpm --dir apps/worker exec wrangler r2 bucket create brains-data
 pnpm --dir apps/worker exec wrangler d1 create brains-index
 # 将返回的 D1 ID 填入配置，并准备上述私有 secret 文件后：
 pnpm --dir apps/web build
-mbx install worker-build --locked --version 0.8.7
+mbx install worker-build --locked --version 0.9.0
 pnpm --dir apps/worker exec wrangler d1 migrations apply BRAINS_INDEX --remote
 RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
   pnpm --dir apps/worker exec wrangler deploy --secrets-file /absolute/private/brains-secrets.json

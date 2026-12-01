@@ -235,7 +235,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install Worker build tool for the host
-        run: cargo install worker-build --locked --version 0.8.7
+        run: cargo install worker-build --locked --version 0.9.0
       - name: Build Worker wasm
         working-directory: apps/worker
         run: worker-build --release

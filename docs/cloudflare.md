@@ -49,7 +49,7 @@ For a custom domain, set `BRAINS_CUSTOM_DOMAIN` to the hostname and `BRAINS_CUST
 Install the build tool, then check and deploy:
 
 ```sh
-mbx install worker-build --locked --version 0.8.7
+mbx install worker-build --locked --version 0.9.0
 pnpm cloudflare:check
 pnpm cloudflare:deploy
 ```

@@ -78,7 +78,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install the Worker build tool
-        run: cargo install worker-build --locked --version 0.8.7
+        run: cargo install worker-build --locked --version 0.9.0
       - name: Check, migrate, deploy and verify the Worker
         run: pnpm cloudflare:deploy
       - name: Deploy the optional read-only MCP Worker

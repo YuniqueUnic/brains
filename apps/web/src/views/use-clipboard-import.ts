@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import type { UploadSummary, useUpload } from "../components/upload/use-upload";
@@ -16,7 +17,7 @@ export function useClipboardImport({
 }: {
   upload: ReturnType<typeof useUpload>;
   mode: WorkspaceMode;
-  t: (key: string, vars?: Record<string, unknown>) => string;
+  t: TFunction<"workspace">;
 }) {
   const runUpload = (summary: UploadSummary | undefined) => {
     if (!summary) return;

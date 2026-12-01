@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
 import { applyMove, reviewMove, undoMove, type MoveResult, type ReviewedMove } from "../api/refactor";
@@ -16,7 +17,7 @@ interface MoveContext {
   setSelected: Dispatch<SetStateAction<Set<string>>>;
   editor: RefObject<EditorState>;
   reloadClean: (path: string) => void;
-  t: (key: string, vars?: Record<string, unknown>) => string;
+  t: TFunction<"workspace">;
 }
 
 export function useMoveBatch({ entryRevision, refreshFiles, fail, requestOpen, setBatchRunning, setSelected, editor, reloadClean, t }: MoveContext) {
