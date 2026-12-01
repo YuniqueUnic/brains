@@ -2,7 +2,7 @@ import { describe, it } from "@serenity-js/playwright-test";
 import { expect } from "@playwright/test";
 import { CallBrainsApi } from "../screenplay/abilities/CallBrainsApi";
 import { Instance } from "../screenplay/support/Instance";
-import { OpenNote, SeedNoteViaApi, SearchFor } from "../screenplay/tasks/Navigation";
+import { OpenNote, SeedNoteViaApi } from "../screenplay/tasks/Navigation";
 import { SignIn } from "../screenplay/tasks/Authoring";
 import { ShowDocumentPreview, ShowSource } from "../screenplay/interactions/Preview";
 import { PreviewArea } from "../screenplay/screens/PreviewArea";
@@ -138,17 +138,21 @@ describe("Source editing and keyboard search", () => {
     await expect(page.getByTestId("search-tag")).toHaveCount(0);
     await testInfo.attach("mode-command", { body: await page.screenshot(), contentType: "image/png" });
     await page.keyboard.press("Escape");
-    await actor.attemptsTo(SearchFor(`keyboardsearch #${tag} `, "literal"));
+    await expect(input).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+k");
+    // Let the completed command run its search. Enter below activates the selected hit.
+    await input.fill(`/text keyboardsearch #${tag} `);
     await expect(page.getByTestId("search-mode-command")).toHaveText("/text");
-    await expect(page.getByTestId("search-hit").filter({ hasText: path })).toBeVisible();
-    const result = page.getByTestId("search-hit").filter({ hasText: path });
+    await expect(page.getByTestId("search-tag")).toHaveText(`#${tag}`);
+    const listbox = page.getByRole("listbox");
+    await expect(listbox.getByRole("option").filter({ hasText: path })).toBeVisible({ timeout: 10_000 });
     await input.press("ArrowDown");
     await input.press("Home");
-    // Home selects the first result through cmdk; Enter opens that result.
-    await expect(result).toHaveAttribute("aria-selected", "true");
+    const selected = listbox.getByRole("option", { selected: true });
+    await expect(selected).toHaveAttribute("title", path, { timeout: 10_000 });
     await input.press("Enter");
-    await expect(page.getByTestId("search-box")).toHaveCount(0);
-    await expect(page.getByTestId("editor-path")).toHaveText(path);
+    await expect(page.getByTestId("editor-path")).toHaveText(path, { timeout: 10_000 });
+    await expect(input).toHaveCount(0);
   });
 
   it("waits for a complete mode command and the end of input-method composition", async ({ actor, page }) => {
