@@ -32,7 +32,7 @@ repository = "https://github.com/YuniqueUnic/brains"
 [workspace.dependencies]
 percent-encoding = "2"
 brains-build-info = { path = "crates/build-info" }
-xidl-rust-axum = { version = "=0.107.0", default-features = false }
+xidl-rust-axum = { version = "=0.113.0", default-features = false }
 brains-domain = { path = "crates/domain" }
 brains-format = { path = "crates/format" }
 brains-planner = { path = "crates/planner" }
