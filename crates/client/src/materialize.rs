@@ -5,11 +5,12 @@ use brains_api_types::{ContentRefDto, Entry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Default)]
 pub(crate) struct LocalTree {
     pub files: BTreeMap<String, PathBuf>,
-    directories: HashSet<String>,
+    pub(crate) directories: BTreeMap<String, PathBuf>,
 }
 
 impl LocalTree {
@@ -28,11 +29,23 @@ impl LocalTree {
                     .expect("entry under working tree")
                     .to_str()
                     .ok_or_else(|| crate::endpoint::invalid("working-copy path is not UTF-8"))?
-                    .replace(std::path::MAIN_SEPARATOR, "/");
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+                    .nfc()
+                    .collect::<String>();
                 if entry.file_type().map_err(io)?.is_dir() {
-                    tree.directories.insert(name);
+                    if tree
+                        .directories
+                        .insert(name.clone(), path.clone())
+                        .is_some()
+                        || tree.files.contains_key(&name)
+                    {
+                        return Err(Collision::Local.error(&name, &path.to_string_lossy()));
+                    }
                     pending.push(path);
                 } else {
+                    if tree.directories.contains_key(&name) || tree.files.contains_key(&name) {
+                        return Err(Collision::Local.error(&name, &path.to_string_lossy()));
+                    }
                     tree.files.insert(name, path);
                 }
             }
@@ -71,11 +84,31 @@ fn folded(name: &str) -> String {
     unicase::UniCase::new(name).to_folded_case()
 }
 
-fn collision(a: &str, b: &str) -> ClientError {
-    ClientError::invalid(
-        "INVALID_FORMAT",
-        &format!("portable path collision: `{a}` vs `{b}`"),
-    )
+/// A collision between requested outputs, a physical alias in a checkout,
+/// or logical spellings that cannot be proven to be the same move.
+pub(crate) enum Collision {
+    Live,
+    Local,
+    Unproven,
+}
+impl Collision {
+    pub(crate) fn error(self, a: &str, b: &str) -> ClientError {
+        let reason = match self {
+            Self::Live => {
+                "two requested live paths cannot share a portable working tree. Rename one in the store or export a portable archive."
+            }
+            Self::Local => {
+                "a local entry occupies the requested spelling. Push or stash local edits, or make a fresh checkout."
+            }
+            Self::Unproven => {
+                "the source and destination have no matching move receipts. Push or stash local edits, or make a fresh checkout."
+            }
+        };
+        ClientError::invalid(
+            "PORTABLE_PATH_COLLISION",
+            &format!("portable path collision: `{a}` vs `{b}`: {reason}"),
+        )
+    }
 }
 
 fn portable_names<'a>(
@@ -100,7 +133,7 @@ fn portable_names<'a>(
                     || other.kind != name.kind
                     || name.kind == Kind::File
                 {
-                    return Err(collision(other.source, name.source));
+                    return Err(Collision::Live.error(other.source, name.source));
                 }
             } else {
                 names.insert(key, name);
@@ -115,7 +148,7 @@ pub(crate) fn check_portability(paths: &[String]) -> ClientResult<()> {
 }
 
 pub(crate) struct Materialization {
-    directories: HashSet<String>,
+    directories: HashMap<String, PathBuf>,
 }
 
 impl Materialization {
@@ -125,38 +158,66 @@ impl Materialization {
         tracked: impl IntoIterator<Item = &'a str>,
     ) -> ClientResult<Self> {
         let names = portable_names(incoming)?;
-        let mut directories = HashSet::new();
+        let mut directories = HashMap::new();
         if let Some((root, disk)) = disk {
+            let mut manifest_names = HashSet::new();
             let existing = tracked
                 .into_iter()
-                .map(|name| (name, Kind::File))
-                .chain(disk.files.keys().map(|name| (name.as_str(), Kind::File)))
+                .map(|path| (path, Kind::File, true))
+                .chain(
+                    disk.files
+                        .keys()
+                        .map(|path| (path.as_str(), Kind::File, false)),
+                )
                 .chain(
                     disk.directories
-                        .iter()
-                        .map(|name| (name.as_str(), Kind::Directory)),
+                        .keys()
+                        .map(|path| (path.as_str(), Kind::Directory, false)),
                 );
-            for (path, kind) in existing {
+            for (path, kind, tracked) in existing {
                 for name in parts(path, kind) {
+                    if tracked {
+                        manifest_names.insert(name.spelling);
+                    }
                     if let Some(wanted) = names.get(&folded(name.spelling))
                         && (wanted.spelling != name.spelling || wanted.kind != name.kind)
                     {
-                        return Err(collision(wanted.source, path));
+                        return Err(Collision::Local.error(wanted.source, path));
                     }
                 }
             }
             // Filesystems may equate additional spellings, for example decomposed local Unicode.
             // Ask the actual directory before allowing any pull writes.
             for name in names.values() {
-                if disk.directories.contains(name.spelling) {
-                    directories.insert(name.spelling.to_owned());
+                // A tracked spelling identifies its decomposed disk entry. An
+                // untracked spelling still belongs to the user: fail before
+                // writing other files if an incoming path aliases that name.
+                if !manifest_names.contains(name.spelling)
+                    && let Some(path) = disk
+                        .files
+                        .get(name.spelling)
+                        .or_else(|| disk.directories.get(name.spelling))
+                    && path.file_name() != Path::new(name.spelling).file_name()
+                {
+                    return Err(Collision::Local.error(
+                        name.source,
+                        &path.strip_prefix(root).unwrap_or(path).to_string_lossy(),
+                    ));
+                }
+                if let Some(path) = disk.directories.get(name.spelling) {
+                    directories.insert(name.spelling.to_owned(), path.to_owned());
                 } else if !disk.files.contains_key(name.spelling) {
-                    let target = root.join(name.spelling);
+                    let target = name
+                        .spelling
+                        .rsplit_once('/')
+                        .and_then(|(dir, leaf)| disk.directories.get(dir).map(|p| p.join(leaf)))
+                        .unwrap_or_else(|| root.join(name.spelling));
                     match std::fs::symlink_metadata(&target) {
                         Ok(metadata) => {
                             if let Some(actual) = alias_in_parent(&target, &metadata)? {
                                 let relative = actual.strip_prefix(root).unwrap_or(&actual);
-                                return Err(collision(name.source, &relative.to_string_lossy()));
+                                return Err(Collision::Local
+                                    .error(name.source, &relative.to_string_lossy()));
                             }
                             return Err(crate::endpoint::invalid(&format!(
                                 "working tree changed at {}",
@@ -189,18 +250,23 @@ impl Materialization {
     }
 
     pub fn write_new(&mut self, root: &Path, path: &str, bytes: &[u8]) -> ClientResult<()> {
+        let mut parent = root.to_owned();
         for (i, _) in path.match_indices('/') {
             let dir = &path[..i];
-            let target = root.join(dir);
-            if self.directories.insert(dir.into()) {
-                std::fs::create_dir(&target).map_err(io)?;
-            } else if !std::fs::symlink_metadata(&target).map_err(io)?.is_dir() {
-                return Err(crate::endpoint::invalid(&format!(
-                    "directory changed at {dir}"
-                )));
+            if let Some(existing) = self.directories.get(dir) {
+                if !existing.symlink_metadata().map_err(io)?.is_dir() {
+                    return Err(crate::endpoint::invalid(&format!(
+                        "directory changed at {dir}"
+                    )));
+                }
+                parent = existing.clone();
+            } else {
+                parent.push(dir.rsplit('/').next().expect("directory segment"));
+                std::fs::create_dir(&parent).map_err(io)?;
+                self.directories.insert(dir.to_owned(), parent.clone());
             }
         }
-        let target = root.join(path);
+        let target = parent.join(path.rsplit('/').next().expect("validated filename"));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

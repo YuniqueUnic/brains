@@ -458,6 +458,10 @@ class LocalWorkflows(unittest.TestCase):
             exercise_directory_publication(self.cli, "remote", self.root, url, token)
             exercise_checkout_refactor(self.cli, "remote", self.root)
 
+    def test_case_only_moves_pull_clean_checkouts_and_resume_pinned_revisions(self):
+        from case_move_workflow import exercise_native_case_moves
+        exercise_native_case_moves(self.cli, self.root)
+
     def test_offline_upgrade_preserves_multiple_vaults_grants_and_purged_copy_ancestry(self):
         from native_format_workflow import exercise_migration
         exercise_migration(self.cli, self.root)

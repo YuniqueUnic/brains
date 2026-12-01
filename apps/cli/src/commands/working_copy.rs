@@ -35,6 +35,9 @@ pub(crate) fn status(client: &dyn Library, directory: &Path, json: bool) -> Clie
             .for_each(|line| println!("{line}"));
         return Ok(0);
     }
+    if let Some(message) = &report.pending_case_move {
+        eprintln!("{message}");
+    }
     let mut moved = std::collections::BTreeSet::new();
     for m in &report.moves {
         println!("move\t{}\t{}\t{}", m.source, m.target, m.reason);
@@ -69,6 +72,18 @@ pub(crate) fn status(client: &dyn Library, directory: &Path, json: bool) -> Clie
             .count(),
         report.clean
     );
+    Ok(0)
+}
+
+pub(crate) fn abandon(directory: &Path, json: bool) -> ClientResult<i32> {
+    let abandoned = working_copy::abandon_case_move(directory)?;
+    if json {
+        println!("{}", serde_json::json!({"abandoned":abandoned}));
+    } else if abandoned {
+        println!("Restored the checkout spelling before the case-only pull.");
+    } else {
+        println!("No case-only pull is pending.");
+    }
     Ok(0)
 }
 

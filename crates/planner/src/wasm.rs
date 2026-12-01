@@ -3,16 +3,6 @@ use crate::{Request, Rewrite, Snapshot};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-pub fn check_move_spellings(paths: &str, moves: &str) -> Result<(), JsError> {
-    let paths: Vec<String> = serde_json::from_str(paths)?;
-    let moves: Vec<crate::FileMove> = serde_json::from_str(moves)?;
-    Ok(crate::check_move_spellings(
-        paths.iter().map(String::as_str),
-        &moves,
-    )?)
-}
-
-#[wasm_bindgen]
 pub fn plan_refactor(request: &str, snapshots: &str) -> Result<String, JsError> {
     let request: Request = serde_json::from_str(request)?;
     let snapshots: Vec<Snapshot> = serde_json::from_str(snapshots)?;

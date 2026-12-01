@@ -5,7 +5,6 @@ export const __wbg_copyhistory_free: (a: number, b: number) => void;
 export const __wbg_vaultreferences_free: (a: number, b: number) => void;
 export const apply_rewrite: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const candidate_queries: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-export const check_move_spellings: (a: number, b: number, c: number, d: number) => [number, number];
 export const copyhistory_accept: (a: number, b: number, c: number) => [number, number];
 export const copyhistory_fork: (a: number) => number;
 export const copyhistory_new: (a: number, b: number) => [number, number, number];

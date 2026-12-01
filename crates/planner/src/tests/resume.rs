@@ -149,7 +149,7 @@ fn opt_out_reports_broken_destinations_and_frontmatter_while_ignoring_unrelated_
 }
 
 #[test]
-fn root_placement_is_explicit_and_portable_names_do_not_merge_directories() {
+fn root_placement_is_explicit_and_logical_directory_names_remain_distinct() {
     let Fixture {
         mut request,
         snapshots,
@@ -172,5 +172,8 @@ fn root_placement_is_explicit_and_portable_names_do_not_merge_directories() {
     };
     assert!(plan(&request, &snapshots).is_err());
     request.action = moving(&["misc.md"], "WORK/Topic.md");
-    assert!(plan(&request, &snapshots).is_err());
+    assert_eq!(
+        plan(&request, &snapshots).unwrap().moves()[0].target,
+        "WORK/Topic.md"
+    );
 }

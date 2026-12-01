@@ -293,16 +293,6 @@ pub(crate) fn apply_checked(
     ) {
         super::catalog::require_full_read(&visible)?;
     }
-    if !plan.moves().is_empty() {
-        let endpoint = RetryingEndpoint::new(client, retry);
-        for prefix in super::catalog::read_prefixes(visible.clone()) {
-            let entries = endpoint.files_under(prefix.as_deref())?;
-            brains_sdk::planner::check_move_spellings(
-                entries.iter().map(|e| e.path.as_str()),
-                plan.moves(),
-            )?;
-        }
-    }
     let mut report = ApplyReport {
         operation_id: op.to_string(),
         steps: Vec::new(),

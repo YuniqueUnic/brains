@@ -11,24 +11,46 @@ use std::path::Path;
 /// `bsx pull`: fast-forward unmodified files; three-way merge where both
 /// sides changed text and it is safe; conflicts are reported, never forced.
 pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientResult<PullReport> {
+    require_manifest(root)?;
+    let _lock = if dry_run {
+        None
+    } else {
+        // Older checkouts predate the shared lock. Refusals must leave those
+        // checkouts untouched too, so validate before installing their lock.
+        if !root.join(super::case_pull::LOCK).try_exists().map_err(io)?
+            && !super::case_pull::pending(root)?
+        {
+            pull(endpoint, root, true)?;
+        }
+        Some(super::case_pull::checkout_lock(root)?)
+    };
     let mut manifest = require_manifest(root)?;
-    let disk = LocalTree::read(root)?;
+    let mut renamed = std::collections::BTreeSet::new();
+    let disk = if super::case_pull::pending(root)? {
+        super::case_pull::resume(root, &mut manifest, dry_run, &mut renamed)?
+    } else {
+        None
+    };
     let store = scoped_files(endpoint, &manifest)?;
-    let mut tree = Materialization::prepare(
-        store
-            .values()
-            .filter(|entry| entry.state == "live")
-            .map(|entry| entry.path.as_str()),
-        Some((root, &disk)),
-        manifest
-            .files
-            .iter()
-            .filter(|(_, base)| base.state != "trashed")
-            .map(|(path, _)| path.as_str()),
+    let disk = super::case_pull::reconcile(
+        super::case_pull::PullContext {
+            endpoint,
+            root,
+            store: &store,
+            dry_run,
+        },
+        &mut manifest,
+        disk,
+        &mut renamed,
     )?;
+    let mut result = PullReport {
+        updated: renamed.len(),
+        removed: renamed.len(),
+        ..Default::default()
+    };
+    let mut tree = materialization(root, &disk, &manifest, &store)?;
     let local = &disk.files;
     let report = changes(root, &manifest, local, &store, false)?;
-    let mut result = PullReport::default();
     for row in &report.rows {
         let Some(base) = manifest.files.get(&row.path).cloned() else {
             // Added on both sides with no common base: a conflict, reported
@@ -49,6 +71,7 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
                         &mut manifest,
                         &row.path,
                         BaseEntry {
+                            origin_path: None,
                             revision: entry.revision.clone(),
                             sha256: content.sha256,
                             state: "live".into(),
@@ -85,13 +108,14 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
                             &mut manifest,
                             &row.path,
                             BaseEntry {
+                                origin_path: None,
                                 revision: entry.revision.clone(),
                                 sha256: content.sha256,
                                 state: "live".into(),
                             },
                         )?;
                     }
-                    result.updated += 1;
+                    result.updated += usize::from(!renamed.contains(&row.path));
                 }
                 // Trashed (or purged) in store: remove the local file.
                 _ => {
@@ -105,6 +129,7 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
                             &mut manifest,
                             &row.path,
                             BaseEntry {
+                                origin_path: None,
                                 revision: store_entry
                                     .map(|entry| entry.revision.clone())
                                     .unwrap_or_default(),
@@ -142,6 +167,7 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
                                 &mut manifest,
                                 &row.path,
                                 BaseEntry {
+                                    origin_path: None,
                                     revision: entry.revision.clone(),
                                     sha256: hash(&store_bytes),
                                     state: "live".into(),
@@ -160,6 +186,26 @@ pub fn pull(endpoint: &dyn FileEndpoint, root: &Path, dry_run: bool) -> ClientRe
     Ok(result)
 }
 
+pub(super) fn materialization(
+    root: &Path,
+    disk: &LocalTree,
+    manifest: &Manifest,
+    store: &super::Store,
+) -> ClientResult<Materialization> {
+    Materialization::prepare(
+        store
+            .values()
+            .filter(|entry| entry.state == "live")
+            .map(|entry| entry.path.as_str()),
+        Some((root, disk)),
+        manifest
+            .files
+            .iter()
+            .filter(|(_, base)| base.state != "trashed")
+            .map(|(path, _)| path.as_str()),
+    )
+}
+
 fn checkpoint(
     root: &Path,
     manifest: &mut Manifest,
@@ -170,7 +216,7 @@ fn checkpoint(
     write_manifest(root, manifest)
 }
 
-fn ensure_unchanged(root: &Path, path: &Path, expected_sha: &str) -> ClientResult<()> {
+pub(super) fn ensure_unchanged(root: &Path, path: &Path, expected_sha: &str) -> ClientResult<()> {
     if hash(&crate::import::read_regular(root, path)?) != expected_sha {
         return Err(invalid(&format!("{} changed during pull", path.display())));
     }
@@ -178,7 +224,12 @@ fn ensure_unchanged(root: &Path, path: &Path, expected_sha: &str) -> ClientResul
 }
 
 /// Pull replaces only an exact tracked file whose reviewed contents still match.
-fn replace_tracked(root: &Path, path: &Path, expected_sha: &str, bytes: &[u8]) -> ClientResult<()> {
+pub(super) fn replace_tracked(
+    root: &Path,
+    path: &Path,
+    expected_sha: &str,
+    bytes: &[u8],
+) -> ClientResult<()> {
     use std::io::Write;
     let temp = path.with_file_name(format!(
         ".brains-pull-{}.tmp",
@@ -212,7 +263,11 @@ fn merge_with_base(
     ours: &[u8],
     theirs: &[u8],
 ) -> ClientResult<Vec<u8>> {
-    let (ancestor, content) = crate::endpoint::read_verified(endpoint, path, &base.revision)?;
+    let (ancestor, content) = crate::endpoint::read_verified(
+        endpoint,
+        base.origin_path.as_deref().unwrap_or(path),
+        &base.revision,
+    )?;
     if !brains_domain::is_text_media(&content.media_type) {
         return Err(invalid("binary files never merge"));
     }

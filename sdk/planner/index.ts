@@ -1,4 +1,4 @@
-import init, { apply_rewrite, candidate_queries, check_move_spellings, next_inverse_transfer, next_inverse_write, next_move, next_rewrite, plan_refactor, VaultReferences, CopyHistory, heading_ids, rewrite_dependencies, verify_move_links } from "./generated/planner.js";
+import init, { apply_rewrite, candidate_queries, next_inverse_transfer, next_inverse_write, next_move, next_rewrite, plan_refactor, VaultReferences, CopyHistory, heading_ids, rewrite_dependencies, verify_move_links } from "./generated/planner.js";
 
 export type Snapshot = {
   path: string;
@@ -77,10 +77,6 @@ export function vaultReferenceIndex(paths: readonly string[]) {
 }
 
 export { CopyHistory, heading_ids as headingIds };
-export async function checkMoveSpellings(paths: string[], moves: FileMove[]): Promise<void> {
-  await initializePlanner();
-  check_move_spellings(JSON.stringify(paths), JSON.stringify(moves));
-}
 export async function rewriteDependencies(plan: Plan, rewrite: Rewrite, original: string): Promise<string[]> {
   await initializePlanner();
   return JSON.parse(rewrite_dependencies(JSON.stringify(plan), JSON.stringify(rewrite), original));
