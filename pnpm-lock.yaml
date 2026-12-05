@@ -174,11 +174,11 @@ importers:
         specifier: 3.49.0
         version: 3.49.0
       '@serenity-js/playwright':
-        specifier: 3.49.0
-        version: 3.49.0(playwright-core@1.64.1)
+        specifier: 3.49.1
+        version: 3.49.1
       '@serenity-js/playwright-test':
         specifier: 3.49.0
-        version: 3.49.0(@playwright/test@1.64.1)(playwright-core@1.64.1)
+        version: 3.49.0(@playwright/test@1.64.1)
       '@serenity-js/rest':
         specifier: 3.49.1
         version: 3.49.1
@@ -1385,6 +1385,10 @@ packages:
     resolution: {integrity: sha512-vKkx7Ff/sV70/JJ9paWSZiPaaBA1Po+Kdqep/T6P8H3DyyrCI5nHzzNTbM/Znq5fh+EKh1Oj+cP3yARHStP6uw==}
     engines: {node: ^22.22.2 || ^24.15.0}
 
+  '@serenity-js/assertions@3.49.1':
+    resolution: {integrity: sha512-8COXjt1U0xQngJvcqK8g8xmCxw3tCrstsQhscz9swWlF7No14aOVlds2DHEI4tqZhkw0C3g7RPCi/9q1LG/7OA==}
+    engines: {node: ^22.22.2 || ^24.15.0}
+
   '@serenity-js/core@3.49.0':
     resolution: {integrity: sha512-kA2n2VL/EE+o3xfF38vbhILOKm6urhx57/kPouwJ2jqyCqkCw7hf47y7dfthCYxxsrnjBZchrNio3UW9O9B81Q==}
     engines: {node: ^22.22.2 || ^24.15.0}
@@ -1405,6 +1409,12 @@ packages:
     peerDependencies:
       playwright-core: ~1.64.0
 
+  '@serenity-js/playwright@3.49.1':
+    resolution: {integrity: sha512-WqL5SWZ6+uE1/gM4d/BhpTGyHQlDGWtaXPSXdnXFwQW/7UMGW8RqTWvc8762hJCsUc7Owrfy82YuGkNGvDT63Q==}
+    engines: {node: ^22.22.2 || ^24.15.0}
+    peerDependencies:
+      playwright-core: ~1.65.1
+
   '@serenity-js/rest@3.49.0':
     resolution: {integrity: sha512-GK9od8iYb8CFfVDRVPGRYUf92zcIcX1CrNBh+Kr7GJYmgjw312IclOS/mP5t+B/4U1F/l5DxZWaIvVfMPQcOGw==}
     engines: {node: ^22.22.2 || ^24.15.0}
@@ -1415,6 +1425,10 @@ packages:
 
   '@serenity-js/web@3.49.0':
     resolution: {integrity: sha512-p38wE8GxJsPqN+F0W6f8+MVI1C79xpKThQxe75ECS9Cs9W22LJwDrt6LZGjVGKMwEsiAru+YctkVuSTXaNwUZg==}
+    engines: {node: ^22.22.2 || ^24.15.0}
+
+  '@serenity-js/web@3.49.1':
+    resolution: {integrity: sha512-+JlZvXK4iiFGTGhkWaGI5PxfU0kuEigHdQjJP6/ZqUY+273SphGOB07qwh4hyAT8vOR8xagSW/L8mw+PvAu+rA==}
     engines: {node: ^22.22.2 || ^24.15.0}
 
   '@sindresorhus/is@7.2.0':
@@ -3980,6 +3994,11 @@ snapshots:
       '@serenity-js/core': 3.49.0
       tiny-types: 2.0.5
 
+  '@serenity-js/assertions@3.49.1':
+    dependencies:
+      '@serenity-js/core': 3.49.1
+      tiny-types: 2.0.5
+
   '@serenity-js/core@3.49.0':
     dependencies:
       '@paralleldrive/cuid2': 2.3.1
@@ -4008,11 +4027,11 @@ snapshots:
       upath: 3.0.8
       validate-npm-package-name: 8.0.0
 
-  '@serenity-js/playwright-test@3.49.0(@playwright/test@1.64.1)(playwright-core@1.64.1)':
+  '@serenity-js/playwright-test@3.49.0(@playwright/test@1.64.1)':
     dependencies:
       '@playwright/test': 1.64.1
       '@serenity-js/core': 3.49.0
-      '@serenity-js/playwright': 3.49.0(playwright-core@1.64.1)
+      '@serenity-js/playwright': 3.49.0
       '@serenity-js/rest': 3.49.0
       '@serenity-js/web': 3.49.0
       axios: 1.20.0
@@ -4023,11 +4042,16 @@ snapshots:
       - playwright-core
       - supports-color
 
-  '@serenity-js/playwright@3.49.0(playwright-core@1.64.1)':
+  '@serenity-js/playwright@3.49.0':
     dependencies:
       '@serenity-js/core': 3.49.0
       '@serenity-js/web': 3.49.0
-      playwright-core: 1.64.1
+      tiny-types: 2.0.5
+
+  '@serenity-js/playwright@3.49.1':
+    dependencies:
+      '@serenity-js/core': 3.49.1
+      '@serenity-js/web': 3.49.1
       tiny-types: 2.0.5
 
   '@serenity-js/rest@3.49.0':
@@ -4060,6 +4084,12 @@ snapshots:
     dependencies:
       '@serenity-js/assertions': 3.49.0
       '@serenity-js/core': 3.49.0
+      tiny-types: 2.0.5
+
+  '@serenity-js/web@3.49.1':
+    dependencies:
+      '@serenity-js/assertions': 3.49.1
+      '@serenity-js/core': 3.49.1
       tiny-types: 2.0.5
 
   '@sindresorhus/is@7.2.0': {}
