@@ -29,7 +29,7 @@ fs2.workspace = true
 futures.workspace = true
 diffy.workspace = true
 dom_smoothie = { version = "0.20", optional = true }
-htmd = { version = "0.6", optional = true }
+htmd = { version = "0.7", optional = true }
 url = { version = "2", optional = true }
 hex.workspace = true
 httpdate = "1"
