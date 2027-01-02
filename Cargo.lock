@@ -468,6 +468,7 @@ dependencies = [
  "matchit 0.8.4",
  "memchr",
  "mime",
+ "multer",
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
@@ -1733,7 +1734,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3733,6 +3734,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
+]
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5401,6 +5419,12 @@ name = "softaes"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4fdfe13e1c42e45f497416afb8dc4e783bf0e25b7be9077c1c77c5fb14cb998"
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "stable_deref_trait"
@@ -7337,25 +7361,33 @@ dependencies = [
 
 [[package]]
 name = "xidl-http"
-version = "0.115.0"
+version = "0.119.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bca71f448bebbbf4cfb4f8800c6080dd8f1469d8afed27afcaebc8966e486d12"
+checksum = "187fa918e4f6dbac17d32867e759e101384f73c80585a07b7acac185203c4936"
 dependencies = [
  "serde",
 ]
 
 [[package]]
-name = "xidl-rust-axum"
-version = "0.115.0"
+name = "xidl-rust"
+version = "0.119.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fe4832bc5d4fe8d586f38fc7ea1ecc39124ddd1ca29bf4daf2022ea2bdfc3be"
+checksum = "db167a68ba956c0ad90094c23e30e524d08785063f30f4f68e7cd76db127b6bb"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "xidl-rust-axum"
+version = "0.119.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fda68c7c93f1db21f8caaedf3e648b2aa5a0365492879b8fc1dc98d6834bf3fb"
 dependencies = [
  "axum",
  "axum-extra",
  "base64 0.23.1",
- "bytes",
  "cookie",
- "futures-util",
  "http",
  "reqwest",
  "serde",
@@ -7366,6 +7398,7 @@ dependencies = [
  "thiserror",
  "tower-http 0.7.1",
  "xidl-http",
+ "xidl-rust",
 ]
 
 [[package]]
