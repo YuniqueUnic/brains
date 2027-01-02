@@ -174,11 +174,11 @@ importers:
         specifier: 3.49.0
         version: 3.49.0
       '@serenity-js/playwright':
-        specifier: 3.49.0
-        version: 3.49.0(playwright-core@1.64.1)
+        specifier: 3.50.1
+        version: 3.50.1
       '@serenity-js/playwright-test':
         specifier: 3.49.0
-        version: 3.49.0(@playwright/test@1.64.1)(playwright-core@1.64.1)
+        version: 3.49.0(@playwright/test@1.64.1)
       '@serenity-js/rest':
         specifier: 3.49.1
         version: 3.49.1
@@ -1401,6 +1401,10 @@ packages:
     resolution: {integrity: sha512-vKkx7Ff/sV70/JJ9paWSZiPaaBA1Po+Kdqep/T6P8H3DyyrCI5nHzzNTbM/Znq5fh+EKh1Oj+cP3yARHStP6uw==}
     engines: {node: ^22.22.2 || ^24.15.0}
 
+  '@serenity-js/assertions@3.50.1':
+    resolution: {integrity: sha512-+OZGScfKSll09baw0MvpGC6BIt3vIXN8CSXE9c9QCeX6uBywdTmhc22pp5POrjd1DW2AwlL1eZ9BAA4NJBKp8g==}
+    engines: {node: ^22.22.2 || ^24.15.0 || ^26.0.0}
+
   '@serenity-js/core@3.49.0':
     resolution: {integrity: sha512-kA2n2VL/EE+o3xfF38vbhILOKm6urhx57/kPouwJ2jqyCqkCw7hf47y7dfthCYxxsrnjBZchrNio3UW9O9B81Q==}
     engines: {node: ^22.22.2 || ^24.15.0}
@@ -1408,6 +1412,10 @@ packages:
   '@serenity-js/core@3.49.1':
     resolution: {integrity: sha512-CeTkOkkAAmiqcQB4ZUZ4n0zX5okEkRHELSBmq69LXQF2GipHPIgQHNsKjgCFywnUFI+7m26vfPjS2f2YeLUBdw==}
     engines: {node: ^22.22.2 || ^24.15.0}
+
+  '@serenity-js/core@3.50.1':
+    resolution: {integrity: sha512-eCyUZXw7n6ozdMNotUTHvHlJlRA8QtwIyWlmzZAMclLxqU45lpLNPbekPAf2Z4fqQeDIGmM/b1HmvDP2z0GJxw==}
+    engines: {node: ^22.22.2 || ^24.15.0 || ^26.0.0}
 
   '@serenity-js/playwright-test@3.49.0':
     resolution: {integrity: sha512-+5SIjh+HWI6YQxJYOCvr9DLupb8/HYpCGHn9NlxkZZHDLQbEW84HzjUGFx1P5xpgVu65VDCynKPOAQx/AQDs1Q==}
@@ -1421,6 +1429,12 @@ packages:
     peerDependencies:
       playwright-core: ~1.64.0
 
+  '@serenity-js/playwright@3.50.1':
+    resolution: {integrity: sha512-8NsCtZVkPdMJhd7KAR0CfY9DfLSxoVNi3f6SVY1DzwE503ZoW4bYfOC3yztFBhYz40yYI8c/I6CkuN3GPZ9+gg==}
+    engines: {node: ^22.22.2 || ^24.15.0 || ^26.0.0}
+    peerDependencies:
+      playwright-core: ~1.66.1
+
   '@serenity-js/rest@3.49.0':
     resolution: {integrity: sha512-GK9od8iYb8CFfVDRVPGRYUf92zcIcX1CrNBh+Kr7GJYmgjw312IclOS/mP5t+B/4U1F/l5DxZWaIvVfMPQcOGw==}
     engines: {node: ^22.22.2 || ^24.15.0}
@@ -1432,6 +1446,10 @@ packages:
   '@serenity-js/web@3.49.0':
     resolution: {integrity: sha512-p38wE8GxJsPqN+F0W6f8+MVI1C79xpKThQxe75ECS9Cs9W22LJwDrt6LZGjVGKMwEsiAru+YctkVuSTXaNwUZg==}
     engines: {node: ^22.22.2 || ^24.15.0}
+
+  '@serenity-js/web@3.50.1':
+    resolution: {integrity: sha512-IhRAMG6qCMUJN0WMcrZMSy2qz2DJnlF7uj/Wt3otpVbyeb/jBK80j+78bfrkFD2WoTlU6vRBEofivo3ukgKlVw==}
+    engines: {node: ^22.22.2 || ^24.15.0 || ^26.0.0}
 
   '@sindresorhus/is@7.2.0':
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
@@ -1931,8 +1949,8 @@ packages:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
     engines: {node: '>= 0.4'}
 
-  electron-to-chromium@1.5.514:
-    resolution: {integrity: sha512-RXFaN3odEsS5dAlmZ2k3HJ506RnVpTNBDobgViNgEQ5oz2OFAgOvB1DNgbdz/uff65MD5ngGKF8s3m3anj9uSw==}
+  electron-to-chromium@1.5.516:
+    resolution: {integrity: sha512-qcVQGedSRCTGwKH73iaJeqt8zolKv69/exvw/V3bQrXvsMdlHtN39bQyXd9VbiqnItnpdrpB4Bod6+YSJHIRXg==}
 
   empathic@2.1.0:
     resolution: {integrity: sha512-AnfC1ATldl49/cvZdLPDjBfrRNwbDO05aibiOtzQu3qtlbJtomNLhF30HEtn/7iBz50dlMECqATo3fG0LrdEgw==}
@@ -2405,8 +2423,8 @@ packages:
       encoding:
         optional: true
 
-  node-releases@2.0.70:
-    resolution: {integrity: sha512-y/7KPRPlbPTIQqq+nXYiP3FPcnKP/9jGrMDENgjy72T2S6XhtnSjry0wbQhi7h/CR5BuR5Q4gN7zURnq9BEWIA==}
+  node-releases@2.0.71:
+    resolution: {integrity: sha512-cStaBkGexA4a3nKGgUOEwSMTmRkRtj6KQGFAPpa/erYWTA72Hkc63mAP1pAC+TA96cdXdGbX5mKDojzdqRR1Kg==}
     engines: {node: '>=18'}
 
   obug@3.0.0:
@@ -2667,6 +2685,10 @@ packages:
     resolution: {integrity: sha512-M27ARlamxqDer7jDZzWUyDOqrvbcrux1nwtjCgbFhIRfJ8XowVsApm04I1prMKwkhHxwmGhL/CBlbexI63pRMA==}
     engines: {node: ^20 || ^22 || ^24}
 
+  tiny-types@2.1.0:
+    resolution: {integrity: sha512-/cHphZifS96d4ajhV1ry8IBw+r2+FFXWynzPKGgG6BvFsiY8MG4Sz6GmQxpnPEubrINZM1mFqJGaQMF7o5MXaQ==}
+    engines: {node: ^22 || ^24 || ^26}
+
   tinyglobby@0.2.17:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
@@ -2715,8 +2737,8 @@ packages:
     resolution: {integrity: sha512-YAsrLMIlhfSCm9rga5TZsJ1mXgahs7N0qOTokzU8mFz35hUrYMvVkaEPefI3rEb/vkAWAOj1Km/qdije9RC1kQ==}
     engines: {node: '>=20'}
 
-  update-browserslist-db@1.4.0:
-    resolution: {integrity: sha512-WPJuOnjI9FWDct4fB+ej4Mz8opLaw5CDcZ2t44tFZ0vIQVYWzBhWR3mkixuUj/A7+vY4V9+ApOZ2YYLwdgq46w==}
+  update-browserslist-db@1.4.1:
+    resolution: {integrity: sha512-6wmRjs6dnDMdO/Lez70VsBVHFnnKnhH2klppmVds65i3Pf4U93jaxLp789FgG0lJcAdED7bvxPSK5HFDvbMlzQ==}
     hasBin: true
     peerDependencies:
       browserslist: '>= 4.21.0'
@@ -4021,6 +4043,11 @@ snapshots:
       '@serenity-js/core': 3.49.0
       tiny-types: 2.0.5
 
+  '@serenity-js/assertions@3.50.1':
+    dependencies:
+      '@serenity-js/core': 3.50.1
+      tiny-types: 2.1.0
+
   '@serenity-js/core@3.49.0':
     dependencies:
       '@paralleldrive/cuid2': 2.3.1
@@ -4049,11 +4076,25 @@ snapshots:
       upath: 3.0.8
       validate-npm-package-name: 8.0.0
 
-  '@serenity-js/playwright-test@3.49.0(@playwright/test@1.64.1)(playwright-core@1.64.1)':
+  '@serenity-js/core@3.50.1':
+    dependencies:
+      '@paralleldrive/cuid2': 2.3.1
+      chalk: 4.1.2
+      diff: 8.0.4
+      error-stack-parser: 2.1.4
+      fast-glob: 3.3.3
+      filenamify: 4.3.0
+      graceful-fs: 4.2.12
+      semver: 7.8.6
+      tiny-types: 2.1.0
+      upath: 3.0.8
+      validate-npm-package-name: 8.0.0
+
+  '@serenity-js/playwright-test@3.49.0(@playwright/test@1.64.1)':
     dependencies:
       '@playwright/test': 1.64.1
       '@serenity-js/core': 3.49.0
-      '@serenity-js/playwright': 3.49.0(playwright-core@1.64.1)
+      '@serenity-js/playwright': 3.49.0
       '@serenity-js/rest': 3.49.0
       '@serenity-js/web': 3.49.0
       axios: 1.20.0
@@ -4064,12 +4105,17 @@ snapshots:
       - playwright-core
       - supports-color
 
-  '@serenity-js/playwright@3.49.0(playwright-core@1.64.1)':
+  '@serenity-js/playwright@3.49.0':
     dependencies:
       '@serenity-js/core': 3.49.0
       '@serenity-js/web': 3.49.0
-      playwright-core: 1.64.1
       tiny-types: 2.0.5
+
+  '@serenity-js/playwright@3.50.1':
+    dependencies:
+      '@serenity-js/core': 3.50.1
+      '@serenity-js/web': 3.50.1
+      tiny-types: 2.1.0
 
   '@serenity-js/rest@3.49.0':
     dependencies:
@@ -4102,6 +4148,12 @@ snapshots:
       '@serenity-js/assertions': 3.49.0
       '@serenity-js/core': 3.49.0
       tiny-types: 2.0.5
+
+  '@serenity-js/web@3.50.1':
+    dependencies:
+      '@serenity-js/assertions': 3.50.1
+      '@serenity-js/core': 3.50.1
+      tiny-types: 2.1.0
 
   '@sindresorhus/is@7.2.0': {}
 
@@ -4355,9 +4407,9 @@ snapshots:
     dependencies:
       baseline-browser-mapping: 2.11.46
       caniuse-lite: 1.0.30001835
-      electron-to-chromium: 1.5.514
-      node-releases: 2.0.70
-      update-browserslist-db: 1.4.0(browserslist@4.30.0)
+      electron-to-chromium: 1.5.516
+      node-releases: 2.0.71
+      update-browserslist-db: 1.4.1(browserslist@4.30.0)
 
   call-bind-apply-helpers@1.0.2:
     dependencies:
@@ -4463,7 +4515,7 @@ snapshots:
       es-errors: 1.3.0
       gopd: 1.2.0
 
-  electron-to-chromium@1.5.514: {}
+  electron-to-chromium@1.5.516: {}
 
   empathic@2.1.0: {}
 
@@ -4861,7 +4913,7 @@ snapshots:
     dependencies:
       whatwg-url: 5.0.0
 
-  node-releases@2.0.70: {}
+  node-releases@2.0.71: {}
 
   obug@3.0.0: {}
 
@@ -5125,6 +5177,8 @@ snapshots:
 
   tiny-types@2.0.5: {}
 
+  tiny-types@2.1.0: {}
+
   tinyglobby@0.2.17:
     dependencies:
       fdir: 6.5.0(picomatch@4.0.7)
@@ -5181,7 +5235,7 @@ snapshots:
 
   upath@3.0.8: {}
 
-  update-browserslist-db@1.4.0(browserslist@4.30.0):
+  update-browserslist-db@1.4.1(browserslist@4.30.0):
     dependencies:
       browserslist: 4.30.0
       escalade: 3.2.0
